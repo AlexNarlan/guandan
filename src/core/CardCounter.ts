@@ -42,14 +42,18 @@ export function playedCardsFromEvents(events: readonly RoundEvent[]): Card[] {
 /**
  * 计算记牌器行数据（按界面展示顺序：大王、小王、A、K、…、2）。
  * remaining = 总张数 − 已打出明牌 − 自己手牌（下限为 0）。
+ * 同一张牌（相同 card.id）即使同时出现在已出牌与手牌入参中也只计一次，避免重复扣减。
  */
 export function computeRemainingCards(
   playedCards: readonly Card[],
   ownHand: readonly Card[],
   level: Level,
 ): CardCountRow[] {
+  const seenIds = new Set<string>();
   const seen = new Map<Rank, number>();
   const mark = (card: Card): void => {
+    if (seenIds.has(card.id)) return;
+    seenIds.add(card.id);
     seen.set(card.rank, (seen.get(card.rank) ?? 0) + 1);
   };
   playedCards.forEach(mark);

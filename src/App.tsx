@@ -603,6 +603,7 @@ export default function App() {
         onPlanCountChange={handlePlanCountChange}
         smartSelect={smartSelectOn}
         onToggleSmartSelect={() => setSmartSelectOn((on) => !on)}
+        onRestart={handleRestart}
         showcase={ceremony}
         onSkipShowcase={handleSkipShowcase}
         playedCards={playedCards}

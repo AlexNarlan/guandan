@@ -849,12 +849,19 @@ const AI_PLAN_STYLES: readonly PlanStyle[] = [
   },
 ];
 
-/**
- * 额外推荐策略（仅用于智能理牌多方案切换，供玩家对比“炸弹最多”等保留思路）
- */
-const EXTRA_VARIANT_STYLES: readonly PlanStyle[] = [
+/** 方案二候选：最大化炸弹 / 同花顺数量（并兼顾炸弹价值） */
+const BOMB_PLAN_STYLES: readonly PlanStyle[] = [
   {
-    label: '炸弹最多',
+    label: '炸弹/同花顺最多',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: false,
+    fullHouseFirst: false,
+    avoidLevelSequences: false,
+  },
+  {
+    label: '炸弹/同花顺最多',
     straightFlush: 'afterBombs',
     bombsFirst: true,
     sequenceOrder: DEFAULT_SEQUENCE_ORDER,
@@ -862,27 +869,126 @@ const EXTRA_VARIANT_STYLES: readonly PlanStyle[] = [
     fullHouseFirst: false,
     avoidLevelSequences: false,
   },
-];
-
-/** 智能理牌多方案切换使用的全部基础策略 */
-const VARIANT_PLAN_STYLES: readonly PlanStyle[] = [
-  ...AI_PLAN_STYLES,
-  ...EXTRA_VARIANT_STYLES,
+  {
+    label: '炸弹/同花顺最多',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: [],
+    wildSequences: false,
+    fullHouseFirst: false,
+    avoidLevelSequences: false,
+  },
+  {
+    label: '炸弹/同花顺最多',
+    straightFlush: 'afterBombs',
+    bombsFirst: true,
+    sequenceOrder: [],
+    wildSequences: false,
+    fullHouseFirst: false,
+    avoidLevelSequences: false,
+  },
+  {
+    label: '炸弹/同花顺最多',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: true,
+    fullHouseFirst: false,
+    avoidLevelSequences: false,
+  },
 ];
 
 /**
- * 残局动态推荐策略：结合场上已打出的明牌（与合规记牌器同源），
+ * 方案三候选：残局动态推荐——结合场上已打出的明牌（与合规记牌器同源），
  * 把“外面已断张”的点数优先保留为控制牌，不轻易塞进顺子 / 连对 / 钢板。
  */
-const DYNAMIC_PLAN_STYLE: PlanStyle = {
-  label: '残局动态推荐',
-  straightFlush: 'first',
-  bombsFirst: false,
-  sequenceOrder: ['straight', 'consecutivePairs', 'steelPlate'],
-  wildSequences: true,
-  fullHouseFirst: false,
-  avoidLevelSequences: true,
-};
+const DYNAMIC_PLAN_STYLES: readonly PlanStyle[] = [
+  {
+    label: '残局动态推荐',
+    straightFlush: 'first',
+    bombsFirst: false,
+    sequenceOrder: ['straight', 'consecutivePairs', 'steelPlate'],
+    wildSequences: true,
+    fullHouseFirst: false,
+    avoidLevelSequences: true,
+  },
+  {
+    label: '残局动态推荐',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: true,
+    fullHouseFirst: true,
+    avoidLevelSequences: true,
+  },
+  {
+    label: '残局动态推荐',
+    straightFlush: 'first',
+    bombsFirst: false,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: false,
+    fullHouseFirst: false,
+    avoidLevelSequences: true,
+  },
+];
+
+/** 方案四 / 五候选：更多可切换的理牌策略（按优先级依次取互不相同方案） */
+const EXTRA_PLAN_STYLES: readonly PlanStyle[] = [
+  {
+    label: '连对/三带二优先',
+    straightFlush: 'first',
+    bombsFirst: false,
+    sequenceOrder: ['consecutivePairs', 'steelPlate', 'straight'],
+    wildSequences: true,
+    fullHouseFirst: true,
+    avoidLevelSequences: false,
+  },
+  {
+    label: '顺子/钢板优先',
+    straightFlush: 'first',
+    bombsFirst: false,
+    sequenceOrder: ['steelPlate', 'straight', 'consecutivePairs'],
+    wildSequences: true,
+    fullHouseFirst: false,
+    avoidLevelSequences: true,
+  },
+  {
+    label: '三带二优先',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: true,
+    fullHouseFirst: true,
+    avoidLevelSequences: false,
+  },
+  {
+    label: '逢人配留炸弹',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: false,
+    fullHouseFirst: false,
+    avoidLevelSequences: false,
+  },
+  {
+    label: '顺子优先',
+    straightFlush: 'first',
+    bombsFirst: false,
+    sequenceOrder: ['straight', 'consecutivePairs', 'steelPlate'],
+    wildSequences: true,
+    fullHouseFirst: false,
+    avoidLevelSequences: false,
+  },
+  {
+    label: '点数优先',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: [],
+    wildSequences: false,
+    fullHouseFirst: false,
+    avoidLevelSequences: false,
+  },
+];
 
 function runMode(
   hand: readonly Card[],
@@ -1013,29 +1119,185 @@ function compareDecompositions(a: HandDecomposition, b: HandDecomposition): numb
   return 0;
 }
 
-/** 生成同一副手牌的全部互不相同候选拆牌方案（按综合质量从优到劣排序） */
+/** 炸弹 / 同花顺方案比较：先比炸弹组数（含同花顺 / 天王炸），再比炸弹价值，再比手数 */
+function compareBombDecompositions(a: HandDecomposition, b: HandDecomposition): number {
+  const aBombs = a.groups.filter((group) => group.isBomb).length;
+  const bBombs = b.groups.filter((group) => group.isBomb).length;
+  if (aBombs !== bBombs) return bBombs - aBombs;
+  if (a.bombValue !== b.bombValue) return b.bombValue - a.bombValue;
+  if (a.handCount !== b.handCount) return a.handCount - b.handCount;
+  return compareDecompositions(a, b);
+}
+
+/**
+ * 兜底生成与已有方案不同的拆牌备选：把某个多张组拆成单张（优先拆非炸弹组，
+ * 尽量保留炸弹 / 同花顺数量），用于保证方案 4 / 5 切换时一定能看到布局变化。
+ */
+function splitVariant(
+  source: HandDecomposition,
+  level: Level,
+  variantIndex: number,
+): HandDecomposition | null {
+  const splittable = source.groups
+    .filter((group) => group.cards.length >= 2)
+    .sort((a, b) => {
+      const aBomb = a.isBomb ? 1 : 0;
+      const bBomb = b.isBomb ? 1 : 0;
+      if (aBomb !== bBomb) return aBomb - bBomb;
+      return b.cards.length - a.cards.length;
+    });
+  if (splittable.length === 0) return null;
+  const picked = splittable[variantIndex % splittable.length];
+  const groups: DecomposedGroup[] = [];
+  for (const group of source.groups) {
+    if (group !== picked) {
+      groups.push(group);
+      continue;
+    }
+    for (const card of group.cards) {
+      const hand = evaluateAs([card], level, 'single') ?? evaluate([card], level);
+      if (!hand) continue;
+      groups.push({
+        cards: [card],
+        hand,
+        kind: 'single',
+        label: patternGroupLabel('single', hand.length),
+        value: hand.value,
+        isBomb: false,
+        bombTier: hand.bombTier,
+        wildsUsed: isWildCard(card, level) ? 1 : 0,
+      });
+    }
+  }
+  const bombValue = groups.reduce(
+    (sum, group) => (group.isBomb ? sum + group.bombTier * 100 + group.value : sum),
+    0,
+  );
+  return {
+    level,
+    label: '拆牌备选',
+    groups,
+    handCount: groups.length,
+    bombValue,
+    wildsWasted: 0,
+    levelSequencePenalty: 0,
+  };
+}
+
+/**
+ * 生成固定顺序的智能理牌方案：
+ *   1. 手数最少
+ *   2. 炸弹 / 同花顺最多
+ *   3. 残局动态推荐
+ *   4/5. 连对三带二优先 / 顺子钢板优先 / 三带二优先 / 逢人配留炸弹等额外策略
+ * 方案 4 / 5 不足时用拆牌备选补齐，保证设置里的 1 ~ 5 套上限真实可切换。
+ */
 function buildDecompositionVariants(
   hand: readonly Card[],
   level: Level,
   context?: DecomposeContext,
 ): HandDecomposition[] {
-  const variants: HandDecomposition[] = [];
-  const seenSignatures = new Set<string>();
-  const push = (candidate: HandDecomposition): void => {
-    const signature = decompositionSignature(candidate.groups);
-    if (seenSignatures.has(signature)) return;
-    seenSignatures.add(signature);
-    variants.push(candidate);
+  if (hand.length === 0) {
+    return [{ ...EMPTY_DECOMPOSITION, level, label: '手数最少' }];
+  }
+
+  const plans: HandDecomposition[] = [];
+  const usedSignatures = new Set<string>();
+  const signatureOf = (candidate: HandDecomposition): string =>
+    decompositionSignature(candidate.groups);
+  const pushPlan = (candidate: HandDecomposition, force = false): boolean => {
+    if (plans.length >= MAX_PLAN_VARIANTS) return false;
+    const signature = signatureOf(candidate);
+    if (!force && usedSignatures.has(signature)) return false;
+    usedSignatures.add(signature);
+    plans.push(candidate);
+    return true;
   };
-  for (const style of VARIANT_PLAN_STYLES) {
-    push(runMode(hand, level, style));
+  /**
+   * 先尝试直接加入；若与已有方案（或需为后续方案预留的签名）重复，
+   * 尝试拆牌兜底；最后才强制加入，保证固定方案位不缺失。
+   */
+  const pushWithFallback = (
+    candidate: HandDecomposition,
+    label: string,
+    fallbackSource: HandDecomposition,
+    avoidSignatures: ReadonlySet<string> = new Set(),
+  ): void => {
+    const labeled = { ...candidate, label };
+    const labeledSig = signatureOf(labeled);
+    if (!usedSignatures.has(labeledSig) && !avoidSignatures.has(labeledSig)) {
+      pushPlan(labeled, true);
+      return;
+    }
+    for (let index = 0; index < 4; index += 1) {
+      const split = splitVariant(fallbackSource, level, index);
+      if (!split) break;
+      const candidateSplit = { ...split, label };
+      const splitSig = signatureOf(candidateSplit);
+      if (usedSignatures.has(splitSig) || avoidSignatures.has(splitSig)) continue;
+      if (pushPlan(candidateSplit, true)) return;
+    }
+    pushPlan(labeled, true);
+  };
+
+  // 方案 1：手数最少（与最优拆牌结果保持一致）
+  const minimal = decomposeHand(hand, level);
+  pushPlan({ ...minimal, label: '手数最少' }, true);
+
+  // 预先计算方案 3：残局动态推荐（只使用已出明牌 + 自己手牌做减法）
+  const preserved = preservedControlRanks(hand, level, context?.playedCards ?? []);
+  const dynamicCandidates = DYNAMIC_PLAN_STYLES.map((style) =>
+    runMode(hand, level, style, preserved),
+  ).sort(compareDecompositions);
+  const minimalSig = signatureOf(minimal);
+  const distinctDynamic = dynamicCandidates.find(
+    (candidate) => signatureOf(candidate) !== minimalSig,
+  );
+  const dynamicChoice = distinctDynamic ?? dynamicCandidates[0] ?? minimal;
+  const dynamicSignature = signatureOf(dynamicChoice);
+
+  // 方案 2：炸弹 / 同花顺最多（尽量避开方案 1 与方案 3，避免占掉动态推荐布局）
+  const avoidForBomb = new Set<string>([dynamicSignature]);
+  const bombCandidates = BOMB_PLAN_STYLES.map((style) => runMode(hand, level, style)).sort(
+    compareBombDecompositions,
+  );
+  const bombChoice =
+    bombCandidates.find((candidate) => {
+      const signature = signatureOf(candidate);
+      return !usedSignatures.has(signature) && !avoidForBomb.has(signature);
+    }) ??
+    bombCandidates.find((candidate) => !usedSignatures.has(signatureOf(candidate))) ??
+    bombCandidates[0] ??
+    minimal;
+  pushWithFallback(bombChoice, '炸弹/同花顺最多', minimal, avoidForBomb);
+
+  // 方案 3：残局动态推荐
+  if (!usedSignatures.has(dynamicSignature)) {
+    pushPlan({ ...dynamicChoice, label: '残局动态推荐' }, true);
+  } else {
+    let added = false;
+    for (let index = 0; index < 4 && !added; index += 1) {
+      const split = splitVariant(dynamicChoice, level, index);
+      if (!split) break;
+      if (pushPlan({ ...split, label: '残局动态推荐' })) added = true;
+    }
+    if (!added) pushPlan({ ...dynamicChoice, label: '残局动态推荐' }, true);
   }
-  if (context) {
-    const preserved = preservedControlRanks(hand, level, context.playedCards ?? []);
-    push(runMode(hand, level, DYNAMIC_PLAN_STYLE, preserved));
+
+  // 方案 4 / 5：额外策略优先，不足则用拆牌备选补齐
+  for (const style of EXTRA_PLAN_STYLES) {
+    if (plans.length >= MAX_PLAN_VARIANTS) break;
+    pushPlan(runMode(hand, level, style));
   }
-  variants.sort(compareDecompositions);
-  return variants;
+  for (const source of [...plans]) {
+    if (plans.length >= MAX_PLAN_VARIANTS) break;
+    for (let index = 0; index < 4 && plans.length < MAX_PLAN_VARIANTS; index += 1) {
+      const split = splitVariant(source, level, index);
+      if (!split) break;
+      pushPlan(split);
+    }
+  }
+  return plans;
 }
 
 function variantsCacheKey(
@@ -1065,10 +1327,13 @@ function loadVariants(
 }
 
 /**
- * 多套推荐拆牌方案：针对同一副手牌生成最多 maxPlans 套【互不相同】的策略方案
- * （手数最少 / 顺子钢板优先 / 连对三带二优先 / 炸弹最多 / 残局动态推荐），
- * 每套都带直观策略名称标签，按综合质量排序。结果按手牌（+ 残局公开信息）缓存，
- * 供智能理牌与提示复用。
+ * 多套推荐拆牌方案：方案顺序固定为
+ *   1. 手数最少
+ *   2. 炸弹 / 同花顺最多
+ *   3. 残局动态推荐（只读已出明牌 + 自己手牌）
+ *   4/5. 额外策略（连对三带二优先 / 顺子钢板优先等，不足时用拆牌备选补齐）
+ * 最多返回 maxPlans 套（1 ~ 5），每套带直观策略名称标签。
+ * 结果按手牌（+ 残局公开信息）缓存，供智能理牌与提示复用。
  */
 export function decomposeHandVariants(
   hand: readonly Card[],

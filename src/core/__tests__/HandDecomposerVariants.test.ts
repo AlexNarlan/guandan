@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dealCards, mulberry32 } from '../Deck';
 import { decomposeHand, decomposeHandVariants } from '../ai/HandDecomposer';
 import { cards } from './helpers';
 
@@ -74,22 +75,54 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
     expect(variants[0].groups).toEqual([]);
   });
 
-  it('每套方案附直观策略名称标签（手数最少 / 炸弹最多等）', () => {
+  it('每套方案附直观策略名称标签，前 3 套固定为 手数最少 / 炸弹同花顺最多 / 残局动态推荐', () => {
     // 黑桃 6-10 同花顺 + 另外三张 6：方案 1 保留同花顺，方案 2 保留 4 张 6 炸弹
     const hand = cards('S6', 'S7', 'S8', 'S9', 'S10', 'C6', 'D6', 'H6');
     const variants = decomposeHandVariants(hand, '2', 5);
     const labels = variants.map((variant) => variant.label);
-    expect(labels).toContain('手数最少');
-    expect(labels).toContain('炸弹最多');
+    expect(labels[0]).toBe('手数最少');
+    expect(labels[1]).toBe('炸弹/同花顺最多');
+    expect(labels[2]).toBe('残局动态推荐');
     const allowed = new Set([
       '手数最少',
-      '顺子/钢板优先',
-      '连对/三带二优先',
-      '逢人配留炸弹',
-      '炸弹最多',
+      '炸弹/同花顺最多',
       '残局动态推荐',
+      '连对/三带二优先',
+      '顺子/钢板优先',
+      '三带二优先',
+      '逢人配留炸弹',
+      '顺子优先',
+      '点数优先',
+      '拆牌备选',
     ]);
     for (const label of labels) expect(allowed.has(label)).toBe(true);
+  });
+
+  it('上限 1 ~ 5 均真实生效：方案 4 / 5 与前三套互不相同，且方案 2 炸弹组数不少于方案 1', () => {
+    const deal = dealCards('2', mulberry32(2000));
+    const hand = deal.hands.south;
+    const bombGroupsOf = (variant: {
+      readonly groups: readonly { readonly isBomb: boolean }[];
+    }): number => variant.groups.filter((group) => group.isBomb).length;
+
+    for (let limit = 1; limit <= 5; limit += 1) {
+      const plans = decomposeHandVariants(hand, '2', limit, { playedCards: [] });
+      expect(plans).toHaveLength(limit);
+      expect(plans[0].label).toBe('手数最少');
+      if (limit >= 2) expect(plans[1].label).toBe('炸弹/同花顺最多');
+      if (limit >= 3) expect(plans[2].label).toBe('残局动态推荐');
+      // 每套方案均完整覆盖整手牌
+      for (const plan of plans) {
+        const ids = plan.groups.flatMap((group) => group.cards.map((card) => card.id));
+        expect(new Set(ids).size).toBe(hand.length);
+        expect(ids).toHaveLength(hand.length);
+      }
+    }
+
+    const five = decomposeHandVariants(hand, '2', 5, { playedCards: [] });
+    const signatures = new Set(five.map((variant) => signatureOf(variant.groups)));
+    expect(signatures.size).toBe(5);
+    expect(bombGroupsOf(five[1])).toBeGreaterThanOrEqual(bombGroupsOf(five[0]));
   });
 
   it('估值修正：不把对大王 / 对小王塞进三带二当陪衬', () => {
@@ -146,8 +179,8 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
       ),
     ).toBe(true);
 
-    // 未传残局公开信息时，不生成动态推荐方案
+    // 未传残局公开信息时，方案 3 仍固定为残局动态推荐（仅用自己手牌推断，不读暗牌）
     const base = decomposeHandVariants(hand, '2', 5);
-    expect(base.some((variant) => variant.label === '残局动态推荐')).toBe(false);
+    expect(base[2].label).toBe('残局动态推荐');
   });
 });

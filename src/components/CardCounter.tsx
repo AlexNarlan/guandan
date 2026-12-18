@@ -35,6 +35,7 @@ function initialOpen(): boolean {
 export function CardCounter({ level, playedCards, myHand }: CardCounterProps) {
   const [open, setOpen] = useState(initialOpen);
   const rows = computeRemainingCards(playedCards, myHand, level);
+  const remainingTotal = rows.reduce((sum, row) => sum + row.remaining, 0);
 
   return (
     <aside className={`card-counter ${open ? '' : 'card-counter--collapsed'}`.trim()}>
@@ -43,12 +44,15 @@ export function CardCounter({ level, playedCards, myHand }: CardCounterProps) {
         className="card-counter__toggle"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        title="仅统计已打出的明牌 + 你的手牌（严禁作弊）"
+        title={`仅统计已打出的明牌 + 你的手牌（严禁作弊）：外面未知剩余 ${remainingTotal} 张`}
       >
         <span className="card-counter__icon" aria-hidden="true">
           🧮
         </span>
         记牌器
+        <span className="card-counter__total" title="外面未知剩余总张数（= 108 − 已出明牌 − 你的手牌）">
+          外面剩 {remainingTotal}
+        </span>
         <span className="card-counter__caret" aria-hidden="true">
           {open ? '▾' : '▸'}
         </span>

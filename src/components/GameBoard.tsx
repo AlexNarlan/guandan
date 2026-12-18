@@ -52,6 +52,8 @@ export interface GameBoardProps {
   /** 智能选牌开关（收进左上角设置面板） */
   smartSelect: boolean;
   onToggleSmartSelect: () => void;
+  /** 重新开始新一牌局（回到第 1 局、双方打 2） */
+  onRestart: () => void;
   /** 进贡 / 还贡桌面展示（非 null 时在牌桌中央展示交接牌面并等待 2.5~3 秒） */
   showcase: TributeShowcaseData | null;
   onSkipShowcase: () => void;
@@ -157,6 +159,7 @@ export function GameBoard({
   onPlanCountChange,
   smartSelect,
   onToggleSmartSelect,
+  onRestart,
   showcase,
   onSkipShowcase,
   playedCards,
@@ -245,6 +248,17 @@ export function GameBoard({
               {smartSelect ? '✓ 开启' : '✕ 关闭'}
             </button>
           </div>
+          <button
+            type="button"
+            className="settings-restart"
+            onClick={() => {
+              setSettingsOpen(false);
+              onRestart();
+            }}
+            title="重新开始新一牌局（回到第 1 局，双方打 2）"
+          >
+            ⟲ 重新开始
+          </button>
         </div>
       ) : null}
 

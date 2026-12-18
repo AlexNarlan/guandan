@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { Level } from '../types';
+import type { Level, Rank } from '../types';
 import { evaluate } from '../CardEvaluator';
+import { GameRound } from '../GameRound';
 import type { RoundEvent } from '../GameRound';
+import { dealCards, mulberry32 } from '../Deck';
+import { BasicBot } from '../BasicBot';
 import {
   computeRemainingCards,
   playedCardsFromEvents,
@@ -91,5 +94,45 @@ describe('CardCounter：合规记牌器统计', () => {
       played.map((card) => card.id),
     );
     expect(playedCardsFromEvents([])).toEqual([]);
+  });
+
+  it('同一张牌同时出现在已出牌与手牌入参时只计一次，不会重复扣减', () => {
+    const shared = cards('S3')[0];
+    const rows = computeRemainingCards([shared], [shared], '5');
+    const three = rows.find((row) => row.rank === '3')!;
+    expect(three.seen).toBe(1);
+    expect(three.remaining).toBe(7);
+  });
+
+  it('实战推演校验：外面未知剩余张数逐点等于其他三家真实手牌，且总计守恒', () => {
+    const level: Level = '2';
+    const deal = dealCards(level, mulberry32(20261218));
+    const round = new GameRound({
+      level,
+      roundNumber: 1,
+      hands: deal.hands,
+      firstLead: deal.markedCardOwner,
+    });
+    const bot = new BasicBot();
+    for (let i = 0; i < 18 && !round.isFinished; i += 1) bot.takeTurn(round);
+
+    const playedCards = playedCardsFromEvents(round.events);
+    const ownHand = round.handOf('south');
+    const rows = computeRemainingCards(playedCards, ownHand, level);
+
+    const opponents = new Map<Rank, number>();
+    for (const seat of ['north', 'east', 'west'] as const) {
+      for (const card of round.handOf(seat)) {
+        opponents.set(card.rank, (opponents.get(card.rank) ?? 0) + 1);
+      }
+    }
+    for (const row of rows) {
+      expect(row.remaining).toBe(opponents.get(row.rank) ?? 0);
+    }
+    const totalRemaining = rows.reduce((sum, row) => sum + row.remaining, 0);
+    const opponentsTotal =
+      round.handSizeOf('north') + round.handSizeOf('east') + round.handSizeOf('west');
+    expect(totalRemaining).toBe(opponentsTotal);
+    expect(playedCards.length + ownHand.length + totalRemaining).toBe(108);
   });
 });
