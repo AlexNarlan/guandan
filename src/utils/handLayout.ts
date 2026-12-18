@@ -86,21 +86,24 @@ function makeLayout(
  * @param availableWidth 容器实际可用宽度（px）
  * @param totalCards 手牌总张数（如 27）
  * @param groupCount 分组数量；平铺视图传 1
+ * @param maxCardWidth 允许的最大牌面宽度；矮屏（手机横屏）可传更小值以压缩牌高
  */
 export function computeHandLayout(
   availableWidth: number,
   totalCards: number,
   groupCount: number,
+  maxCardWidth: number = BASE_HAND_CARD_WIDTH,
 ): HandLayout {
   const width = Math.max(120, Math.floor(availableWidth));
   const n = Math.max(0, Math.floor(totalCards));
+  const maxWidth = clamp(Math.floor(maxCardWidth), MIN_CARD_WIDTH, BASE_HAND_CARD_WIDTH);
   if (n === 0) {
     return {
-      cardWidth: BASE_HAND_CARD_WIDTH,
-      cardHeight: BASE_HAND_CARD_HEIGHT,
-      step: BASE_HAND_CARD_WIDTH,
+      cardWidth: maxWidth,
+      cardHeight: Math.round(BASE_HAND_CARD_HEIGHT * (maxWidth / BASE_HAND_CARD_WIDTH)),
+      step: maxWidth,
       gap: 0,
-      scale: 1,
+      scale: maxWidth / BASE_HAND_CARD_WIDTH,
       overlap: 0,
       totalWidth: 0,
     };
@@ -115,11 +118,11 @@ export function computeHandLayout(
       gap = g > 1 ? 4 : 0;
       cardWidth = Math.floor((width - (g - 1) * gap) / g);
     }
-    cardWidth = clamp(cardWidth, 8, BASE_HAND_CARD_WIDTH);
+    cardWidth = clamp(cardWidth, 8, maxWidth);
     return makeLayout(cardWidth, cardWidth, gap, g, n, width);
   }
 
-  let cardWidth = BASE_HAND_CARD_WIDTH;
+  let cardWidth = maxWidth;
   let step = Math.floor((width - (g - 1) * gap - g * cardWidth) / (n - g));
 
   if (step > PREFERRED_STEP) {
@@ -140,7 +143,7 @@ export function computeHandLayout(
     }
   }
 
-  cardWidth = clamp(cardWidth, MIN_CARD_WIDTH, BASE_HAND_CARD_WIDTH);
+  cardWidth = clamp(cardWidth, MIN_CARD_WIDTH, maxWidth);
   step = clamp(step, 4, cardWidth);
   return makeLayout(cardWidth, step, gap, g, n, width);
 }

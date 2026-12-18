@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Card, EvaluatedHand, Level } from '../core/types';
 import type { Seat } from '../core/Deck';
@@ -48,6 +49,9 @@ export interface GameBoardProps {
   /** 可切换的推荐理牌方案数量（1 ~ 5） */
   planCount: number;
   onPlanCountChange: (count: number) => void;
+  /** 智能选牌开关（收进左上角设置面板） */
+  smartSelect: boolean;
+  onToggleSmartSelect: () => void;
   /** 进贡 / 还贡桌面展示（非 null 时在牌桌中央展示交接牌面并等待 2.5~3 秒） */
   showcase: TributeShowcaseData | null;
   onSkipShowcase: () => void;
@@ -69,7 +73,8 @@ const SEAT_NAMES: Record<Seat, string> = {
 /** 出牌人指示箭头（指向牌桌中央） */
 const SEAT_ARROWS: Record<Seat, string> = { north: '▼', east: '◀', south: '▲', west: '▶' };
 
-const SEAT_RING: readonly Seat[] = ['north', 'east', 'west', 'south'];
+/** 牌桌内的三家（南家信息与操作按钮合并到手牌工具条，不再占用牌桌下方座位格） */
+const FELT_SEATS: readonly Seat[] = ['north', 'east', 'west'];
 const POSITION_LABELS = ['头游', '二游', '三游', '末游'];
 
 interface SeatPanelProps {
@@ -150,6 +155,8 @@ export function GameBoard({
   onDifficultyChange,
   planCount,
   onPlanCountChange,
+  smartSelect,
+  onToggleSmartSelect,
   showcase,
   onSkipShowcase,
   playedCards,
@@ -157,76 +164,94 @@ export function GameBoard({
   children,
 }: GameBoardProps) {
   const levelStatus = formatLevelStatus(teamLevels, level);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   return (
     <div className="table-wrap">
-      <header className="topbar">
-        <div className="topbar__brand">
-          <span className="topbar__logo">♠</span> 掼蛋 · 单机对战
+      <button
+        type="button"
+        className="corner-btn corner-btn--menu"
+        onClick={() => setSettingsOpen((open) => !open)}
+        aria-expanded={settingsOpen}
+        aria-label="掼蛋 · 菜单 / 设置"
+        title="掼蛋 · 菜单 / 设置"
+      >
+        <span aria-hidden="true">⚙</span> 掼蛋 · 设置 <span aria-hidden="true">▾</span>
+      </button>
+
+      {settingsOpen ? (
+        <div className="settings-panel" role="dialog" aria-label="设置">
+          <div className="settings-panel__head">
+            <span>菜单 · 设置</span>
+            <button
+              type="button"
+              className="settings-panel__close"
+              onClick={() => setSettingsOpen(false)}
+              aria-label="收起设置"
+            >
+              ×
+            </button>
+          </div>
+          <label className="settings-row">
+            <span className="settings-row__label">AI 难度</span>
+            <select
+              className="settings-select"
+              value={difficulty}
+              aria-label="AI 难度"
+              onChange={(event) => onDifficultyChange(event.target.value as AIDifficulty)}
+            >
+              {AI_DIFFICULTIES.map((item) => (
+                <option key={item} value={item}>
+                  {AI_DIFFICULTY_LABELS[item]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="settings-row">
+            <span className="settings-row__label">理牌方案上限</span>
+            <select
+              className="settings-select"
+              value={planCount}
+              aria-label="可切换的推荐理牌方案数量"
+              onChange={(event) => onPlanCountChange(Number(event.target.value))}
+            >
+              {[1, 2, 3, 4, 5].map((count) => (
+                <option key={count} value={count}>
+                  {count} 套
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="settings-row">
+            <span className="settings-row__label">音效</span>
+            <button
+              type="button"
+              className={`settings-toggle${soundOn ? ' is-on' : ''}`}
+              onClick={onToggleSound}
+              aria-pressed={soundOn}
+              title={soundOn ? '点击静音' : '开启音效'}
+            >
+              {soundOn ? '🔊 开启' : '🔇 静音'}
+            </button>
+          </div>
+          <div className="settings-row">
+            <span className="settings-row__label">智能选牌</span>
+            <button
+              type="button"
+              className={`settings-toggle${smartSelect ? ' is-on' : ''}`}
+              onClick={onToggleSmartSelect}
+              aria-pressed={smartSelect}
+              title="智能选牌：桌面有牌且未选牌时，点击一张牌自动凑齐能管上的组合"
+            >
+              {smartSelect ? '✓ 开启' : '✕ 关闭'}
+            </button>
+          </div>
         </div>
-        <div className="topbar__banner" title={banner}>
-          {banner}
-        </div>
-        <div className="topbar__levels" title={levelStatus} aria-label={levelStatus}>
-          <span className="topbar__level topbar__level--ns">
-            南北: 打{teamLevels.northSouth}
-          </span>
-          <span className="topbar__level-sep" aria-hidden="true">
-            |
-          </span>
-          <span className="topbar__level topbar__level--ew">
-            东西: 打{teamLevels.eastWest}
-          </span>
-          <span className="topbar__level-sep" aria-hidden="true">
-            ·
-          </span>
-          <span className="topbar__level topbar__level--active">本局打 {level}</span>
-        </div>
-        <label className="topbar__difficulty">
-          <span className="topbar__difficulty-label">AI 难度</span>
-          <select
-            className="topbar__difficulty-select"
-            value={difficulty}
-            aria-label="AI 难度"
-            onChange={(event) => onDifficultyChange(event.target.value as AIDifficulty)}
-          >
-            {AI_DIFFICULTIES.map((item) => (
-              <option key={item} value={item}>
-                {AI_DIFFICULTY_LABELS[item]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="topbar__difficulty">
-          <span className="topbar__difficulty-label">理牌方案</span>
-          <select
-            className="topbar__difficulty-select"
-            value={planCount}
-            aria-label="可切换的推荐理牌方案数量"
-            onChange={(event) => onPlanCountChange(Number(event.target.value))}
-          >
-            {[1, 2, 3, 4, 5].map((count) => (
-              <option key={count} value={count}>
-                {count} 套
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="topbar__sound"
-          onClick={onToggleSound}
-          title={soundOn ? '点击静音' : '开启音效'}
-          aria-label={soundOn ? '音效开启，点击静音' : '音效已静音，点击开启'}
-          aria-pressed={soundOn}
-        >
-          <span aria-hidden="true">{soundOn ? '🔊' : '🔇'}</span>
-          <span className="topbar__sound-text">{soundOn ? '音效' : '静音'}</span>
-        </button>
-      </header>
+      ) : null}
+
+      <CardCounter level={level} playedCards={playedCards} myHand={myHand} />
 
       <div className="table-felt">
-        <CardCounter level={level} playedCards={playedCards} myHand={myHand} />
-        {SEAT_RING.map((seat) => (
+        {FELT_SEATS.map((seat) => (
           <SeatPanel
             key={seat}
             seat={seat}
@@ -239,13 +264,16 @@ export function GameBoard({
         ))}
 
         <div className="table-center">
-          <div className="table-center__meta">
-            <span className="chip chip--level">
-              第 {roundNumber} 局 · 本局打 {level}
+          <div className="table-center__levels" title={levelStatus} aria-label={levelStatus}>
+            <span className="level-badge level-badge--ns">
+              南北 打{teamLevels.northSouth}
             </span>
-            <span className="chip chip--wild">逢人配 ♥{level}</span>
+            <span className="level-badge level-badge--ew">
+              东西 打{teamLevels.eastWest}
+            </span>
           </div>
 
+          <div className="table-center__stage">
           {showcase ? (
             <div className="tribute-showcase" role="region" aria-label="进贡与还贡展示">
               <div className="tribute-showcase__title">
@@ -316,7 +344,7 @@ export function GameBoard({
           )}
 
           <div className="table-center__turn">
-            当前出牌人：<strong>{seatLabel(currentTurn)}</strong>
+            当前出牌：<strong>{seatLabel(currentTurn)}</strong>
             <span className="table-center__turn-sub">
               {currentTurn === 'south' ? '（你）' : '（AI）'}
             </span>
@@ -331,6 +359,18 @@ export function GameBoard({
               ))}
             </div>
           ) : null}
+
+          <div className="table-center__banner" title={banner}>
+            {banner}
+          </div>
+          </div>
+
+          <div className="table-center__meta">
+            <span className="chip chip--level">
+              第 {roundNumber} 局 · 打 {level}
+            </span>
+            <span className="chip chip--wild">逢人配 ♥{level}</span>
+          </div>
         </div>
       </div>
 

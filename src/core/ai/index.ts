@@ -19,7 +19,7 @@ export {
   highValueCardIds,
   HIGH_VALUE_KINDS,
 } from './HandDecomposer';
-export type { DecomposedGroup, HandDecomposition } from './HandDecomposer';
+export type { DecomposedGroup, HandDecomposition, DecomposeContext } from './HandDecomposer';
 
 export { decideNoviceAI } from './NoviceAI';
 export {

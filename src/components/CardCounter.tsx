@@ -19,13 +19,21 @@ function rankText(rank: Rank): string {
   return RANK_TEXT[rank] ?? rank;
 }
 
+/** 手机横屏等矮屏默认折叠记牌器，避免开局面板占用牌桌空间 */
+function initialOpen(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+  return !window.matchMedia('(max-height: 560px)').matches;
+}
+
 /**
- * 合规【记牌器】浮窗（牌桌右上角，可折叠）：
- * 仅根据“已打出的明牌 + 我的的手牌”做减法统计外面未知的剩余张数，
- * 重点高亮大王、小王、A、K 与当前级牌。
+ * 合规【记牌器】浮窗（固定在页面右上角，可折叠）：
+ * - 仅根据“已打出的明牌 + 我的的手牌”做减法统计外面未知的剩余张数；
+ * - 展开后为紧凑 3 列 × 5 行网格（如 大王/小王/A/K/Q 一列），控制浮层宽高，
+ *   不遮挡东家头像与中央出牌舞台；
+ * - 重点高亮大王、小王、A、K 与当前级牌。
  */
 export function CardCounter({ level, playedCards, myHand }: CardCounterProps) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(initialOpen);
   const rows = computeRemainingCards(playedCards, myHand, level);
 
   return (

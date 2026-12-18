@@ -24,13 +24,10 @@ export interface PlayerHandProps {
   /** 选牌提示（牌型 / 是否可出） */
   hint: string;
   hintTone: 'info' | 'ok' | 'warn';
-  /** 理牌按钮文字（显示当前排序模式 / 方案序号） */
+  /** 理牌按钮文字（显示当前策略名 / 方案序号） */
   sortLabel: string;
   /** 智能理牌分组视图（当前推荐方案）；缺省时按 cards 顺序平铺 */
   groups?: readonly HandGroup[];
-  /** 智能选牌：开启后桌面有牌且未选牌时，点击一张牌自动凑齐能管上的组合 */
-  smartSelect?: boolean;
-  onToggleSmartSelect?: () => void;
   /** 点击牌组标签一键全选整组 */
   onSelectGroup?: (cards: readonly Card[]) => void;
   onToggleCard: (cardId: string) => void;
@@ -42,14 +39,16 @@ export interface PlayerHandProps {
 
 /** 尚未测量到容器宽度时的兜底可用宽度 */
 const FALLBACK_CONTAINER_WIDTH = 1120;
+/** 手机横屏等矮屏下的手牌最大显示宽度（等比缩小牌高，保证一屏完整呈现） */
+const COMPACT_HAND_CARD_WIDTH = 66;
 
 /**
  * 底部玩家手牌区：
- * - 手牌横向紧凑叠放（CSS 负边距），点击选中 / 取消多选，选中的牌向上浮起 20px
+ * - 顶部贴紧一条紧凑横向工具条：南家名号 / 余牌张数 + 选牌提示 + 【提示】【智能理牌】【不出】【出牌】
+ * - 手牌横向紧凑叠放（CSS 负边距），点击选中 / 取消多选，选中的牌向上浮起
  * - 智能理牌分组视图按分组展示，组间留白并在组下方标注极简标签（点击标签一键全选整组）
  * - 使用 ResizeObserver 按容器实际可用宽度自适应计算牌宽 / 露出步长 / 分组间距，
  *   保证 27 张牌 + 所有分组标签 100% 完整呈现在屏幕内，绝不出现横向滚动条
- * - 交互按钮：【提示】【理牌】【智能选牌开关】【不出】【出牌】
  */
 export function PlayerHand({
   cards,
@@ -63,8 +62,6 @@ export function PlayerHand({
   hintTone,
   sortLabel,
   groups,
-  smartSelect = true,
-  onToggleSmartSelect,
   onSelectGroup,
   onToggleCard,
   onPlay,
@@ -74,6 +71,12 @@ export function PlayerHand({
 }: PlayerHandProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
+  const [compactViewport, setCompactViewport] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-height: 560px)').matches,
+  );
 
   useEffect(() => {
     const element = containerRef.current;
@@ -89,6 +92,15 @@ export function PlayerHand({
     return () => window.removeEventListener('resize', update);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia('(max-height: 560px)');
+    const update = () => setCompactViewport(query.matches);
+    update();
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  }, []);
+
   const groupCount = groups && groups.length > 0 ? groups.length : 1;
   const layout = useMemo(
     () =>
@@ -96,8 +108,9 @@ export function PlayerHand({
         Math.max(120, (containerWidth || FALLBACK_CONTAINER_WIDTH) - 8),
         cards.length,
         groupCount,
+        compactViewport ? COMPACT_HAND_CARD_WIDTH : undefined,
       ),
-    [containerWidth, cards.length, groupCount],
+    [containerWidth, cards.length, groupCount, compactViewport],
   );
 
   const cardStyle = {
@@ -140,6 +153,37 @@ export function PlayerHand({
 
   return (
     <div className="player-hand">
+      <div className="player-hand__bar">
+        <span className="player-hand__you" title="南家 · 你（南北队）">
+          南家 · 你 · 余 <strong>{cards.length}</strong> 张
+        </span>
+        <span className={`player-hand__hint player-hand__hint--${hintTone}`}>{hint}</span>
+        <div className="player-hand__actions">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onHint}
+            disabled={!canHint}
+            title="智能提示：优先推荐孤立单张 / 对子或低代价组合，不为了出单张拆散同花顺 / 炸弹 / 钢板 / 三连对（连续点击可切换）"
+          >
+            提示
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onSort}
+            title="智能理牌：按大小排序 → 各策略方案循环切换（按钮上显示当前策略名与方案序号）"
+          >
+            {sortLabel}
+          </button>
+          <button type="button" className="btn btn--ghost" onClick={onPass} disabled={!canPass}>
+            不出
+          </button>
+          <button type="button" className="btn btn--primary" onClick={onPlay} disabled={!canPlay}>
+            出牌
+          </button>
+        </div>
+      </div>
       <div
         ref={containerRef}
         className="player-hand__cards"
@@ -170,48 +214,6 @@ export function PlayerHand({
             {cards.map(renderCard)}
           </div>
         )}
-      </div>
-      <div className="player-hand__bar">
-        <span className="player-hand__you">
-          南家 · 你（南北队）· 余 {cards.length} 张
-        </span>
-        <span className={`player-hand__hint player-hand__hint--${hintTone}`}>{hint}</span>
-        <div className="player-hand__actions">
-          <button
-            type="button"
-            className="btn btn--ghost"
-            onClick={onHint}
-            disabled={!canHint}
-            title="智能提示：优先推荐孤立单张 / 对子或低代价组合，不为了出单张拆散同花顺 / 炸弹 / 钢板 / 三连对（连续点击可切换）"
-          >
-            提示
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost"
-            onClick={onSort}
-            title="智能理牌：按大小排序 → 推荐方案 1/N → 方案 2/N … 循环切换"
-          >
-            {sortLabel}
-          </button>
-          {onToggleSmartSelect ? (
-            <button
-              type="button"
-              className={`btn btn--ghost btn--toggle${smartSelect ? ' is-on' : ''}`}
-              onClick={onToggleSmartSelect}
-              aria-pressed={smartSelect}
-              title="智能选牌：桌面有牌且未选牌时，点击一张牌自动凑齐能管上的组合（自动避开同花顺 / 炸弹里的牌）；关闭则为纯手动点选"
-            >
-              智能选牌 {smartSelect ? '开' : '关'}
-            </button>
-          ) : null}
-          <button type="button" className="btn btn--ghost" onClick={onPass} disabled={!canPass}>
-            不出
-          </button>
-          <button type="button" className="btn btn--primary" onClick={onPlay} disabled={!canPlay}>
-            出牌
-          </button>
-        </div>
       </div>
     </div>
   );

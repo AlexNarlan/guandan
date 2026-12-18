@@ -271,9 +271,14 @@ export default function App() {
     round !== null && !round.isFinished && round.currentTurn === HUMAN_SEAT && ceremony === null;
   const lastPlay = round?.lastValidMove ?? null;
   const hand = round ? round.handOf(HUMAN_SEAT) : [];
+  /** 已打出的明牌：既供合规记牌器统计，也供“残局动态推荐”理牌策略使用（绝不读暗牌） */
+  const playedCards = round ? playedCardsFromEvents(round.events) : [];
 
-  /** 智能理牌：生成最多 planCount 套互不相同的推荐方案，按方案序号循环切换 */
-  const plans = decomposeHandVariants(hand, level, planCount);
+  /**
+   * 智能理牌：生成最多 planCount 套互不相同的推荐方案（附策略名称标签），
+   * 按方案序号循环切换；残局动态推荐只读取已打出明牌 + 自己手牌。
+   */
+  const plans = decomposeHandVariants(hand, level, planCount, { playedCards });
   const safePlanIndex = plans.length > 0 ? Math.min(planIndex, plans.length - 1) : 0;
   const activePlan: HandDecomposition | null =
     sortMode === 'plan' ? plans[safePlanIndex] ?? null : null;
@@ -575,8 +580,7 @@ export default function App() {
   const sortLabel =
     sortMode === 'natural'
       ? '理牌 · 按大小'
-      : `智能理牌 ${safePlanIndex + 1}/${plans.length}`;
-  const playedCards = round ? playedCardsFromEvents(round.events) : [];
+      : `${activePlan?.label ?? '智能理牌'} ${safePlanIndex + 1}/${plans.length}`;
 
   return (
     <div className="app">
@@ -597,6 +601,8 @@ export default function App() {
         onDifficultyChange={setDifficulty}
         planCount={planCount}
         onPlanCountChange={handlePlanCountChange}
+        smartSelect={smartSelectOn}
+        onToggleSmartSelect={() => setSmartSelectOn((on) => !on)}
         showcase={ceremony}
         onSkipShowcase={handleSkipShowcase}
         playedCards={playedCards}
@@ -614,8 +620,6 @@ export default function App() {
           hintTone={hintTone}
           sortLabel={sortLabel}
           groups={sortMode === 'plan' ? planGroups : undefined}
-          smartSelect={smartSelectOn}
-          onToggleSmartSelect={() => setSmartSelectOn((on) => !on)}
           onSelectGroup={handleSelectGroup}
           onToggleCard={handleToggleCard}
           onPlay={handlePlay}

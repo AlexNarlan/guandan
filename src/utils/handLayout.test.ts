@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BASE_HAND_CARD_HEIGHT,
   BASE_HAND_CARD_WIDTH,
   computeHandLayout,
   PREFERRED_STEP,
@@ -48,5 +49,16 @@ describe('computeHandLayout：手牌自适应排版（分组视图不横向溢�
     const empty = computeHandLayout(1000, 0, 1);
     expect(empty.totalWidth).toBe(0);
     expect(empty.overlap).toBe(0);
+  });
+
+  it('手机横屏矮屏可限制最大牌宽以压缩牌高，仍保持总宽不溢出', () => {
+    const compact = computeHandLayout(844, 27, 8, 66);
+    expect(compact.cardWidth).toBeLessThanOrEqual(66);
+    expect(compact.cardWidth).toBeGreaterThanOrEqual(40);
+    expect(compact.cardHeight).toBeLessThanOrEqual(
+      Math.round((BASE_HAND_CARD_HEIGHT * 66) / BASE_HAND_CARD_WIDTH),
+    );
+    expect(compact.totalWidth).toBeLessThanOrEqual(844);
+    expect(compact.overlap).toBe(compact.step - compact.cardWidth);
   });
 });
