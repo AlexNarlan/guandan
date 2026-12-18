@@ -7,8 +7,11 @@ import {
   GameRound,
   IllegalMoveError,
   advanceLevel,
+  advanceTeamLevels,
+  applyRoundResultToLevels,
   describeHand,
   determineFirstLead,
+  formatLevelStatus,
   formatRoundEvent,
   renderRoundLog,
   selectTributeCard,
@@ -441,19 +444,86 @@ describe('级数推进与贡牌', () => {
   });
 });
 
+describe('双队独立级数制：南北与东西各自维护当前级数', () => {
+  it('南北打 3、东西打 2：东西双下升 3 级 → 东西 2→5，南北仍为 3，下一局全桌打 5', () => {
+    const north = cards('S4', 'S5');
+    const east = cards('S9');
+    const south = cards('S6');
+    const west = cards('S10');
+    const round = new GameRound({
+      level: '3',
+      roundNumber: 4,
+      hands: { north, east, south, west },
+      firstLead: 'east',
+      teamLevels: { northSouth: '3', eastWest: '2' },
+    });
+    expect(round.teamLevels).toEqual({ northSouth: '3', eastWest: '2' });
+
+    round.play('east', [east[0]]); // 东出 9 走完，头游
+    round.pass('south');
+    round.play('west', [west[0]]); // 西出 10 压过并走完 → 东西双下
+    expect(round.isFinished).toBe(true);
+
+    const result = round.result!;
+    expect(result.winningTeam).toBe('eastWest');
+    expect(result.upgrade).toBe(3);
+    expect(result.levelPlayed).toBe('3');
+    // 关键回归：只按胜方（东西队）自己的级数 2 起算，2 + 3 = 5；南北队仍停留在 3
+    expect(result.winnerLevelBefore).toBe('2');
+    expect(result.nextLevel).toBe('5');
+    expect(result.teamLevelsAfter).toEqual({ northSouth: '3', eastWest: '5' });
+    expect(result.passedA).toBe(false);
+    expect(formatLevelStatus(result.teamLevelsAfter, result.nextLevel)).toBe(
+      '南北: 打3 | 东西: 打5 · 本局打 5',
+    );
+
+    // 下一局全桌主牌切换为胜方东西队的 5；之后南北若升级则按南北自己的级数推进
+    const nextAdvance = applyRoundResultToLevels(result.teamLevelsAfter, {
+      winningTeam: 'northSouth',
+      upgrade: 2,
+    });
+    expect(nextAdvance.teamLevels).toEqual({ northSouth: '5', eastWest: '5' });
+    expect(nextAdvance.activeLevel).toBe('5');
+  });
+
+  it('advanceTeamLevels：只推进胜方级数，败方不变；跨过 A 记为过 A', () => {
+    const ewWin = advanceTeamLevels({ northSouth: '3', eastWest: '2' }, 'eastWest', 3);
+    expect(ewWin.teamLevels).toEqual({ northSouth: '3', eastWest: '5' });
+    expect(ewWin.activeLevel).toBe('5');
+    expect(ewWin.passedA).toBe(false);
+
+    const nsWin = advanceTeamLevels({ northSouth: 'K', eastWest: '5' }, 'northSouth', 2);
+    expect(nsWin.teamLevels).toEqual({ northSouth: 'A', eastWest: '5' });
+    expect(nsWin.activeLevel).toBe('A');
+    expect(nsWin.passedA).toBe(true);
+
+    // 单贡模式（一四名）只升 1 级，同样只影响胜方
+    const oneUp = advanceTeamLevels({ northSouth: '5', eastWest: 'A' }, 'eastWest', 1);
+    expect(oneUp.teamLevels).toEqual({ northSouth: '5', eastWest: 'A' });
+    expect(oneUp.activeLevel).toBe('A');
+    expect(oneUp.passedA).toBe(true);
+  });
+});
+
 function makeResult(
   overrides: Partial<RoundResult> & Pick<RoundResult, 'first' | 'second' | 'lastPlace'>,
 ): RoundResult {
+  const winningTeam = overrides.winningTeam ?? teamOf(overrides.first);
   return {
     roundNumber: 1,
     levelPlayed: '2',
     third: null,
     fourth: null,
     finishingOrder: [overrides.first, overrides.second],
-    winningTeam: teamOf(overrides.first),
+    winningTeam,
     upgrade: 3,
     isDoubleDown: true,
+    winnerLevelBefore: '2',
     nextLevel: '5',
+    teamLevelsAfter: {
+      northSouth: winningTeam === 'northSouth' ? '5' : '2',
+      eastWest: winningTeam === 'eastWest' ? '5' : '2',
+    },
     passedA: false,
     tributeModeForNextRound: 'double',
     ...overrides,

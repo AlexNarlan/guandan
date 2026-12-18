@@ -18,6 +18,7 @@ function makePrevious(
   overrides: Partial<RoundResult> & Pick<RoundResult, 'first' | 'second' | 'lastPlace'>,
 ): RoundResult {
   const isDouble = overrides.lastPlace.length === 2;
+  const winningTeam = overrides.winningTeam ?? teamOf(overrides.first);
   return {
     roundNumber: 1,
     levelPlayed: '2',
@@ -26,10 +27,15 @@ function makePrevious(
     finishingOrder: isDouble
       ? [overrides.first, overrides.second]
       : [overrides.first, overrides.second, 'south'],
-    winningTeam: teamOf(overrides.first),
+    winningTeam,
     upgrade: isDouble ? 3 : 2,
     isDoubleDown: isDouble,
+    winnerLevelBefore: '2',
     nextLevel: '5',
+    teamLevelsAfter: {
+      northSouth: winningTeam === 'northSouth' ? '5' : '2',
+      eastWest: winningTeam === 'eastWest' ? '5' : '2',
+    },
     passedA: false,
     tributeModeForNextRound: isDouble ? 'double' : 'single',
     ...overrides,

@@ -30,6 +30,8 @@ export interface DecomposedGroup {
   readonly cards: readonly Card[];
   readonly hand: EvaluatedHand;
   readonly kind: PatternKind;
+  /** 极简分组标签（如“同花顺”“4炸”“三连对”），供智能理牌分组展示 */
+  readonly label: string;
   readonly value: number;
   readonly isBomb: boolean;
   readonly bombTier: BombTierValue;
@@ -38,6 +40,8 @@ export interface DecomposedGroup {
 
 export interface HandDecomposition {
   readonly level: Level;
+  /** 方案名称（如“保同花顺”“保炸弹”），用于界面上标识当前推荐方案 */
+  readonly label: string;
   readonly groups: readonly DecomposedGroup[];
   /** 总出牌手数 */
   readonly handCount: number;
@@ -49,11 +53,61 @@ export interface HandDecomposition {
 
 const EMPTY_DECOMPOSITION: HandDecomposition = {
   level: '2',
+  label: '',
   groups: [],
   handCount: 0,
   bombValue: 0,
   wildsWasted: 0,
 };
+
+/** 牌组极简标签（智能理牌 / 提示共用） */
+export function patternGroupLabel(kind: PatternKind, length: number): string {
+  switch (kind) {
+    case 'jokerBomb':
+      return '天王炸';
+    case 'straightFlush':
+      return '同花顺';
+    case 'bomb':
+      return `${length}炸`;
+    case 'steelPlate':
+      return '钢板';
+    case 'consecutivePairs':
+      return '三连对';
+    case 'straight':
+      return '顺子';
+    case 'fullHouse':
+      return '三带二';
+    case 'triple':
+      return '三张';
+    case 'pair':
+      return '对子';
+    case 'single':
+      return '单张';
+  }
+}
+
+/**
+ * 高价值结构牌型：拆牌方案中应尽量保护的整体组合。
+ * 用于智能选牌（避开同花顺里的那张 5）与智能提示（不为了出单张拆散它们）。
+ */
+export const HIGH_VALUE_KINDS: readonly PatternKind[] = [
+  'bomb',
+  'straightFlush',
+  'jokerBomb',
+  'steelPlate',
+  'consecutivePairs',
+  'straight',
+];
+
+/** 当前拆牌方案里属于高价值组合（炸弹 / 同花顺 / 天王炸 / 钢板 / 三连对 / 顺子）的全部牌 id */
+export function highValueCardIds(decomposition: HandDecomposition): Set<string> {
+  const ids = new Set<string>();
+  for (const group of decomposition.groups) {
+    if (!HIGH_VALUE_KINDS.includes(group.kind)) continue;
+    for (const card of group.cards) ids.add(card.id);
+  }
+  return ids;
+}
 
 /** 内部工作牌组 */
 interface WorkingGroup {
@@ -285,10 +339,21 @@ function extractNaturalSequence(
   return false;
 }
 
-function exhaustNaturalSequences(state: BuildState): void {
-  // 优先级：钢板（2 连三张）→ 连对（3 连对）→ 顺子
+type SequenceKind = 'steelPlate' | 'consecutivePairs' | 'straight';
+
+const DEFAULT_SEQUENCE_ORDER: readonly SequenceKind[] = [
+  'steelPlate',
+  'consecutivePairs',
+  'straight',
+];
+
+function exhaustNaturalSequences(
+  state: BuildState,
+  order: readonly SequenceKind[] = DEFAULT_SEQUENCE_ORDER,
+): void {
+  // 默认优先级：钢板（2 连三张）→ 连对（3 连对）→ 顺子
   loop: while (true) {
-    for (const kind of ['steelPlate', 'consecutivePairs', 'straight'] as const) {
+    for (const kind of order) {
       if (extractNaturalSequence(state, kind)) continue loop;
     }
     break;
@@ -335,10 +400,13 @@ function findBestWildSequence(
   return best;
 }
 
-function exhaustWildSequences(state: BuildState): void {
+function exhaustWildSequences(
+  state: BuildState,
+  order: readonly SequenceKind[] = DEFAULT_SEQUENCE_ORDER,
+): void {
   while (state.wilds.length > 0) {
     let plan: WildSequencePlan | null = null;
-    for (const kind of ['steelPlate', 'consecutivePairs', 'straight'] as const) {
+    for (const kind of order) {
       const candidate = findBestWildSequence(state, kind);
       if (!candidate) continue;
       if (!plan || candidate.missing < plan.missing) plan = candidate;
@@ -626,6 +694,7 @@ function buildDecomposition(
   working: readonly WorkingGroup[],
   level: Level,
   wildsRemaining: number,
+  label: string,
 ): HandDecomposition {
   const score = scoreWorkingGroups(working, wildsRemaining);
   const groups: DecomposedGroup[] = working.map((group) => {
@@ -634,6 +703,7 @@ function buildDecomposition(
       cards: [...group.cards],
       hand,
       kind: hand.kind,
+      label: patternGroupLabel(hand.kind, hand.length),
       value: hand.value,
       isBomb: hand.bombTier > BOMB_TIER.NONE,
       bombTier: hand.bombTier,
@@ -642,6 +712,7 @@ function buildDecomposition(
   });
   return {
     level,
+    label,
     groups,
     handCount: score.handCount,
     bombValue: score.bombValue,
@@ -649,30 +720,117 @@ function buildDecomposition(
   };
 }
 
-type DecomposeMode = 'bombsFirst' | 'sequencesFirst' | 'wildForBombs' | 'fullHouseFirst';
+/** 一套拆牌方案的风格配置（用于生成互不相同的多套推荐方案） */
+interface PlanStyle {
+  readonly label: string;
+  /** 同花顺提取时机：优先识别，或先抽自然炸弹后从剩余牌中识别 */
+  readonly straightFlush: 'first' | 'afterBombs';
+  /** 是否先提取自然炸弹，再提取顺子 / 连对 / 钢板 */
+  readonly bombsFirst: boolean;
+  /** 连续牌型提取优先级（钢板 / 三连对 / 顺子） */
+  readonly sequenceOrder: readonly SequenceKind[];
+  /** 是否允许逢人配补齐连续牌型 */
+  readonly wildSequences: boolean;
+  /** 是否优先合并三带二（先合并再分配逢人配） */
+  readonly fullHouseFirst: boolean;
+}
 
-function runMode(hand: readonly Card[], level: Level, mode: DecomposeMode): HandDecomposition {
+/** 经典拆解风格（AI 评估与最优拆牌 decomposeHand 使用，保持原有行为与性能） */
+const LEGACY_PLAN_STYLES: readonly PlanStyle[] = [
+  {
+    label: '保同花顺',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: true,
+    fullHouseFirst: false,
+  },
+  {
+    label: '保连续牌型',
+    straightFlush: 'first',
+    bombsFirst: false,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: true,
+    fullHouseFirst: false,
+  },
+  {
+    label: '逢人配留炸弹',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: false,
+    fullHouseFirst: false,
+  },
+  {
+    label: '三带二优先',
+    straightFlush: 'first',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: true,
+    fullHouseFirst: true,
+  },
+];
+
+/** 额外推荐方案风格（仅用于智能理牌“多套方案切换”，供玩家对比不同保留思路） */
+const EXTRA_PLAN_STYLES: readonly PlanStyle[] = [
+  {
+    label: '保炸弹',
+    straightFlush: 'afterBombs',
+    bombsFirst: true,
+    sequenceOrder: DEFAULT_SEQUENCE_ORDER,
+    wildSequences: true,
+    fullHouseFirst: false,
+  },
+  {
+    label: '保三连对',
+    straightFlush: 'first',
+    bombsFirst: false,
+    sequenceOrder: ['consecutivePairs', 'steelPlate', 'straight'],
+    wildSequences: true,
+    fullHouseFirst: false,
+  },
+];
+
+/** 多方案推荐使用的全部风格（保同花顺 / 保连续牌型 / 逢人配留炸弹 / 三带二优先 / 保炸弹 / 保三连对） */
+const PLAN_STYLES: readonly PlanStyle[] = [...LEGACY_PLAN_STYLES, ...EXTRA_PLAN_STYLES];
+
+function runMode(hand: readonly Card[], level: Level, style: PlanStyle): HandDecomposition {
   const state = createState(hand, level);
 
-  // 同花顺与天王炸永远优先识别
-  while (extractNaturalStraightFlush(state)) {
-    /* 继续提取 */
-  }
-  extractJokerBomb(state);
-
-  if (mode === 'sequencesFirst') {
-    exhaustNaturalSequences(state);
-    extractNaturalBombs(state);
+  if (style.straightFlush === 'first') {
+    // 同花顺优先识别
+    while (extractNaturalStraightFlush(state)) {
+      /* 继续提取 */
+    }
+    extractJokerBomb(state);
   } else {
-    extractNaturalBombs(state);
-    exhaustNaturalSequences(state);
+    // 保炸弹方案：先让同点数炸弹吃掉牌，再从剩余牌里找同花顺
+    extractJokerBomb(state);
   }
 
-  if (mode !== 'wildForBombs') exhaustWildSequences(state);
+  if (style.bombsFirst) {
+    extractNaturalBombs(state);
+    if (style.straightFlush !== 'first') {
+      while (extractNaturalStraightFlush(state)) {
+        /* 继续提取 */
+      }
+    }
+    exhaustNaturalSequences(state, style.sequenceOrder);
+  } else {
+    exhaustNaturalSequences(state, style.sequenceOrder);
+    extractNaturalBombs(state);
+    if (style.straightFlush !== 'first') {
+      while (extractNaturalStraightFlush(state)) {
+        /* 继续提取 */
+      }
+    }
+  }
+
+  if (style.wildSequences) exhaustWildSequences(state, style.sequenceOrder);
 
   groupLeftovers(state);
 
-  if (mode === 'fullHouseFirst') {
+  if (style.fullHouseFirst) {
     mergeFullHouses(state);
     attachWildsGreedily(state);
     mergeFullHouses(state);
@@ -682,7 +840,7 @@ function runMode(hand: readonly Card[], level: Level, mode: DecomposeMode): Hand
   }
 
   const working = finalizeWorkingGroups(state.groups, level);
-  return buildDecomposition(working, level, state.wilds.length);
+  return buildDecomposition(working, level, state.wilds.length, style.label);
 }
 
 function decompositionSignature(groups: readonly DecomposedGroup[]): string {
@@ -711,7 +869,10 @@ function isBetterDecomposition(candidate: HandDecomposition, current: HandDecomp
 
 
 const DECOMP_CACHE = new Map<string, HandDecomposition>();
+const DECOMP_VARIANTS_CACHE = new Map<string, readonly HandDecomposition[]>();
 const DECOMP_CACHE_LIMIT = 4000;
+/** 同一副手牌最多保留的候选方案数（足够覆盖界面 1 ~ 5 套方案切换） */
+const MAX_PLAN_VARIANTS = PLAN_STYLES.length;
 
 function cacheKey(hand: readonly Card[], level: Level): string {
   return `${level}#${hand
@@ -720,9 +881,57 @@ function cacheKey(hand: readonly Card[], level: Level): string {
     .join(',')}`;
 }
 
+function compareDecompositions(a: HandDecomposition, b: HandDecomposition): number {
+  if (isBetterDecomposition(a, b)) return -1;
+  if (isBetterDecomposition(b, a)) return 1;
+  return 0;
+}
+
+/** 生成同一副手牌的全部互不相同候选拆牌方案（按综合质量从优到劣排序） */
+function buildDecompositionVariants(hand: readonly Card[], level: Level): HandDecomposition[] {
+  const variants: HandDecomposition[] = [];
+  const seenSignatures = new Set<string>();
+  for (const style of PLAN_STYLES) {
+    const candidate = runMode(hand, level, style);
+    const signature = decompositionSignature(candidate.groups);
+    if (seenSignatures.has(signature)) continue;
+    seenSignatures.add(signature);
+    variants.push(candidate);
+  }
+  variants.sort(compareDecompositions);
+  return variants;
+}
+
+function loadVariants(hand: readonly Card[], level: Level): readonly HandDecomposition[] {
+  const key = cacheKey(hand, level);
+  const cached = DECOMP_VARIANTS_CACHE.get(key);
+  if (cached) return cached;
+  let variants = buildDecompositionVariants(hand, level);
+  if (variants.length === 0) variants = [{ ...EMPTY_DECOMPOSITION, level }];
+  if (DECOMP_VARIANTS_CACHE.size >= DECOMP_CACHE_LIMIT) DECOMP_VARIANTS_CACHE.clear();
+  DECOMP_VARIANTS_CACHE.set(key, variants);
+  return variants;
+}
+
+/**
+ * 多套推荐拆牌方案：针对同一副手牌生成最多 maxPlans 套【互不相同】的高价值组合方案
+ * （例如方案 1 保同花顺、方案 2 保炸弹 / 三连对等），按综合质量（手数、炸弹价值、逢人配浪费）排序。
+ * 结果按手牌缓存，供智能理牌与提示复用。
+ */
+export function decomposeHandVariants(
+  hand: readonly Card[],
+  level: Level,
+  maxPlans = 3,
+): HandDecomposition[] {
+  const limit = Math.max(1, Math.min(MAX_PLAN_VARIANTS, Math.floor(maxPlans)));
+  if (hand.length === 0) return [{ ...EMPTY_DECOMPOSITION, level }];
+  return loadVariants(hand, level).slice(0, limit);
+}
+
 /**
  * 最优拆牌：给定手牌与当前级数，返回“总出牌手数最少、炸弹价值保留最大、
  * 不轻易浪费逢人配”的牌组方案。结果按手牌缓存，供策略与推演复用。
+ * （只使用经典 4 种拆解模式，保证 AI 评估与推演的耗时与既有版本一致。）
  */
 export function decomposeHand(hand: readonly Card[], level: Level): HandDecomposition {
   if (hand.length === 0) return { ...EMPTY_DECOMPOSITION, level };
@@ -730,18 +939,12 @@ export function decomposeHand(hand: readonly Card[], level: Level): HandDecompos
   const cached = DECOMP_CACHE.get(key);
   if (cached) return cached;
 
-  const modes: readonly DecomposeMode[] = [
-    'bombsFirst',
-    'sequencesFirst',
-    'wildForBombs',
-    'fullHouseFirst',
-  ];
   let best: HandDecomposition | null = null;
-  for (const mode of modes) {
-    const candidate = runMode(hand, level, mode);
+  for (const style of LEGACY_PLAN_STYLES) {
+    const candidate = runMode(hand, level, style);
     if (!best || isBetterDecomposition(candidate, best)) best = candidate;
   }
-  const result = best ?? EMPTY_DECOMPOSITION;
+  const result = best ?? { ...EMPTY_DECOMPOSITION, level };
   if (DECOMP_CACHE.size >= DECOMP_CACHE_LIMIT) DECOMP_CACHE.clear();
   DECOMP_CACHE.set(key, result);
   return result;

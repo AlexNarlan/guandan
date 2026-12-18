@@ -11,7 +11,14 @@ export type {
 } from './types';
 export { AI_DIFFICULTIES, AI_DIFFICULTY_LABELS } from './types';
 
-export { decomposeHand, chooseSmartReturnCard } from './HandDecomposer';
+export {
+  decomposeHand,
+  decomposeHandVariants,
+  chooseSmartReturnCard,
+  patternGroupLabel,
+  highValueCardIds,
+  HIGH_VALUE_KINDS,
+} from './HandDecomposer';
 export type { DecomposedGroup, HandDecomposition } from './HandDecomposer';
 
 export { decideNoviceAI } from './NoviceAI';

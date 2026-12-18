@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import type { Card, Level, Suit } from '../core/types';
 import { isJokerRank, isWildCard } from '../core/CardEvaluator';
 import { formatCard } from '../core/Deck';
@@ -13,6 +14,8 @@ export interface CardComponentProps {
   faceDown?: boolean;
   onClick?: (card: Card) => void;
   className?: string;
+  /** 额外的内联样式（如覆盖 --card-w / --card-h 做自适应缩放） */
+  style?: CSSProperties;
 }
 
 const SUIT_SYMBOL: Record<Suit, string> = {
@@ -25,7 +28,8 @@ const SUIT_SYMBOL: Record<Suit, string> = {
 /**
  * 单张扑克牌：
  * - 红黑花色清晰（红桃 / 方块 / 大王为红色，黑桃 / 梅花 / 小王为黑色）
- * - 当前级牌的红桃（逢人配）带金色皇冠徽章 + 高亮金边
+ * - 当前级牌的红桃（逢人配）带金色皇冠徽章 + 高亮金边；徽章位于牌面左下安全区，
+ *   不遮挡右侧相邻牌的点花色
  * - 选中时向上浮起 20px 并加投影（样式见 App.css 的 .card--selected）
  */
 export function CardComponent({
@@ -36,9 +40,16 @@ export function CardComponent({
   faceDown = false,
   onClick,
   className = '',
+  style,
 }: CardComponentProps) {
   if (faceDown) {
-    return <div className={`card card--${size} card--back ${className}`.trim()} aria-hidden="true" />;
+    return (
+      <div
+        className={`card card--${size} card--back ${className}`.trim()}
+        style={style}
+        aria-hidden="true"
+      />
+    );
   }
 
   const wild = isWildCard(card, level);
@@ -89,7 +100,7 @@ export function CardComponent({
 
   if (!onClick) {
     return (
-      <div className={classes} title={label} aria-label={label}>
+      <div className={classes} style={style} title={label} aria-label={label}>
         {content}
       </div>
     );
@@ -99,6 +110,7 @@ export function CardComponent({
     <button
       type="button"
       className={classes}
+      style={style}
       onClick={() => onClick(card)}
       title={label}
       aria-label={label}

@@ -11,6 +11,7 @@
 import { NORMAL_RANKS, SUITS } from './types';
 import type { Card, Level, NormalRank, PatternKind, Rank, Suit } from './types';
 import { effectiveRankValue, isWildCard } from './CardEvaluator';
+import type { HandDecomposition } from './ai/HandDecomposer';
 
 export type HandGroupKind = PatternKind | 'wild' | 'triple' | 'pair' | 'single';
 
@@ -295,4 +296,42 @@ export function sortHandByPattern(cards: readonly Card[], level: Level): Pattern
   }
 
   return { groups, cards: groups.flatMap((group) => [...group.cards]) };
+}
+
+/** 智能理牌分组展示顺序：炸弹 / 同花顺在前，其后依次为连续牌型、三带二、三张、对子、单张 */
+const GROUP_PRIORITY: Record<PatternKind, number> = {
+  jokerBomb: 0,
+  straightFlush: 1,
+  bomb: 2,
+  steelPlate: 3,
+  consecutivePairs: 4,
+  straight: 5,
+  fullHouse: 6,
+  triple: 7,
+  pair: 8,
+  single: 9,
+};
+
+/**
+ * 【智能理牌】把 HandDecomposer 生成的一套推荐方案转换为界面分组（带“同花顺”“4炸”等标签）。
+ * 分组按价值排序（炸弹 / 同花顺在前，组内按牌力从大到小），不重不漏覆盖整手牌。
+ */
+export function decompositionToGroups(
+  decomposition: HandDecomposition,
+  level: Level,
+): HandGroup[] {
+  const groups = decomposition.groups.map((group) => ({
+    label: group.label,
+    kind: group.kind as HandGroupKind,
+    cards: sortForDisplay(group.cards, level),
+    isBomb: group.isBomb,
+    priority: GROUP_PRIORITY[group.kind],
+    value: group.value,
+  }));
+  groups.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    if (a.value !== b.value) return b.value - a.value;
+    return a.cards.length - b.cards.length;
+  });
+  return groups.map(({ label, kind, cards, isBomb }) => ({ label, kind, cards, isBomb }));
 }

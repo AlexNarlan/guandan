@@ -1,6 +1,12 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { Card, Level } from '../core/types';
 import type { HandGroup } from '../core/PatternSorter';
+import {
+  BASE_HAND_CARD_HEIGHT,
+  BASE_HAND_CARD_WIDTH,
+  computeHandLayout,
+} from '../utils/handLayout';
 import { CardComponent } from './CardComponent';
 
 export interface PlayerHandProps {
@@ -18,10 +24,15 @@ export interface PlayerHandProps {
   /** 选牌提示（牌型 / 是否可出） */
   hint: string;
   hintTone: 'info' | 'ok' | 'warn';
-  /** 理牌按钮文字（显示当前排序模式） */
+  /** 理牌按钮文字（显示当前排序模式 / 方案序号） */
   sortLabel: string;
-  /** 按牌型理顺模式下的分组视图；缺省时按 cards 顺序平铺 */
+  /** 智能理牌分组视图（当前推荐方案）；缺省时按 cards 顺序平铺 */
   groups?: readonly HandGroup[];
+  /** 智能选牌：开启后桌面有牌且未选牌时，点击一张牌自动凑齐能管上的组合 */
+  smartSelect?: boolean;
+  onToggleSmartSelect?: () => void;
+  /** 点击牌组标签一键全选整组 */
+  onSelectGroup?: (cards: readonly Card[]) => void;
   onToggleCard: (cardId: string) => void;
   onPlay: () => void;
   onPass: () => void;
@@ -29,29 +40,16 @@ export interface PlayerHandProps {
   onHint: () => void;
 }
 
-/** 大手牌（lg）单张宽度，与 App.css 的 .card--lg 一致 */
-const LARGE_CARD_WIDTH = 92;
-/** 常规叠放时每张牌露出的宽度 */
-const PREFERRED_STEP = 52;
-/** 手牌轨道期望能完整容纳的最大宽度（1440 宽桌面下约 1166px 可用） */
-const MAX_TRACK_WIDTH = 1040;
-
-/**
- * 根据手牌张数动态计算叠放步长（负的 margin-left）：
- * 牌少时保持舒适的 52px 露出宽度，牌多时收窄步长，保证 27 张牌在桌面视口中完整可见。
- */
-function computeSlotOverlap(cardCount: number): number {
-  if (cardCount <= 1) return 0;
-  const fitStep = Math.floor((MAX_TRACK_WIDTH - LARGE_CARD_WIDTH) / (cardCount - 1));
-  const step = Math.max(26, Math.min(PREFERRED_STEP, fitStep));
-  return step - LARGE_CARD_WIDTH;
-}
+/** 尚未测量到容器宽度时的兜底可用宽度 */
+const FALLBACK_CONTAINER_WIDTH = 1120;
 
 /**
  * 底部玩家手牌区：
  * - 手牌横向紧凑叠放（CSS 负边距），点击选中 / 取消多选，选中的牌向上浮起 20px
- * - 按牌型理顺模式下按分组展示，不同组之间留出明显间距并在组下方标注极简标签
- * - 交互按钮：【提示】【理牌】【不出】【出牌】
+ * - 智能理牌分组视图按分组展示，组间留白并在组下方标注极简标签（点击标签一键全选整组）
+ * - 使用 ResizeObserver 按容器实际可用宽度自适应计算牌宽 / 露出步长 / 分组间距，
+ *   保证 27 张牌 + 所有分组标签 100% 完整呈现在屏幕内，绝不出现横向滚动条
+ * - 交互按钮：【提示】【理牌】【智能选牌开关】【不出】【出牌】
  */
 export function PlayerHand({
   cards,
@@ -65,47 +63,110 @@ export function PlayerHand({
   hintTone,
   sortLabel,
   groups,
+  smartSelect = true,
+  onToggleSmartSelect,
+  onSelectGroup,
   onToggleCard,
   onPlay,
   onPass,
   onSort,
   onHint,
 }: PlayerHandProps) {
-  const overlap = computeSlotOverlap(cards.length);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
+
+  useEffect(() => {
+    const element = containerRef.current;
+    if (!element) return;
+    const update = () => setContainerWidth(element.clientWidth);
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(update);
+      observer.observe(element);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  const groupCount = groups && groups.length > 0 ? groups.length : 1;
+  const layout = useMemo(
+    () =>
+      computeHandLayout(
+        Math.max(120, (containerWidth || FALLBACK_CONTAINER_WIDTH) - 8),
+        cards.length,
+        groupCount,
+      ),
+    [containerWidth, cards.length, groupCount],
+  );
+
+  const cardStyle = {
+    '--card-w': `${BASE_HAND_CARD_WIDTH}px`,
+    '--card-h': `${BASE_HAND_CARD_HEIGHT}px`,
+  } as CSSProperties;
+  const trackStyle = {
+    '--slot-overlap': `${layout.overlap}px`,
+    '--group-gap': `${layout.gap}px`,
+    '--group-label-font': layout.cardWidth < 44 ? '8px' : layout.cardWidth < 60 ? '9px' : '10px',
+    '--group-label-pad': layout.cardWidth < 44 ? '3px' : '6px',
+    width: `${layout.totalWidth}px`,
+  } as CSSProperties;
+
   const renderCard = (card: Card) => (
-    <div key={card.id} className="player-hand__slot">
-      <CardComponent
-        card={card}
-        level={level}
-        size="lg"
-        selected={selectedIds.has(card.id)}
-        onClick={isMyTurn ? (clicked) => onToggleCard(clicked.id) : undefined}
-      />
+    <div
+      key={card.id}
+      className="player-hand__slot"
+      style={{ width: `${layout.cardWidth}px`, height: `${layout.cardHeight}px` }}
+    >
+      <div
+        className="player-hand__card-scale"
+        style={{
+          width: `${BASE_HAND_CARD_WIDTH}px`,
+          height: `${BASE_HAND_CARD_HEIGHT}px`,
+          transform: `scale(${layout.scale})`,
+        }}
+      >
+        <CardComponent
+          card={card}
+          level={level}
+          size="lg"
+          selected={selectedIds.has(card.id)}
+          style={cardStyle}
+          onClick={isMyTurn ? (clicked) => onToggleCard(clicked.id) : undefined}
+        />
+      </div>
     </div>
   );
 
   return (
     <div className="player-hand">
-      <div className="player-hand__cards" role="group" aria-label="我的手牌">
+      <div
+        ref={containerRef}
+        className="player-hand__cards"
+        role="group"
+        aria-label="我的手牌"
+      >
         {cards.length === 0 ? (
           <div className="player-hand__empty">手牌已出完，等待其他玩家行动…</div>
         ) : groups && groups.length > 0 ? (
-          <div
-            className="player-hand__track player-hand__track--groups"
-            style={{ '--slot-overlap': `${overlap}px` } as CSSProperties}
-          >
+          <div className="player-hand__track player-hand__track--groups" style={trackStyle}>
             {groups.map((group, index) => (
               <div key={`${group.kind}-${index}`} className="player-hand__group">
                 <div className="player-hand__group-cards">{group.cards.map(renderCard)}</div>
-                <span className="player-hand__group-label">{group.label}</span>
+                <button
+                  type="button"
+                  className="player-hand__group-label"
+                  onClick={() => onSelectGroup?.(group.cards)}
+                  disabled={!isMyTurn || !onSelectGroup}
+                  title={isMyTurn ? `点击全选整组（${group.label}）` : group.label}
+                >
+                  {group.label}
+                </button>
               </div>
             ))}
           </div>
         ) : (
-          <div
-            className="player-hand__track"
-            style={{ '--slot-overlap': `${overlap}px` } as CSSProperties}
-          >
+          <div className="player-hand__track" style={trackStyle}>
             {cards.map(renderCard)}
           </div>
         )}
@@ -121,13 +182,29 @@ export function PlayerHand({
             className="btn btn--ghost"
             onClick={onHint}
             disabled={!canHint}
-            title="检索能大过桌面的合法出牌方案（连续点击可切换）"
+            title="智能提示：优先推荐孤立单张 / 对子或低代价组合，不为了出单张拆散同花顺 / 炸弹 / 钢板 / 三连对（连续点击可切换）"
           >
             提示
           </button>
-          <button type="button" className="btn btn--ghost" onClick={onSort} title="切换理牌方式">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onSort}
+            title="智能理牌：按大小排序 → 推荐方案 1/N → 方案 2/N … 循环切换"
+          >
             {sortLabel}
           </button>
+          {onToggleSmartSelect ? (
+            <button
+              type="button"
+              className={`btn btn--ghost btn--toggle${smartSelect ? ' is-on' : ''}`}
+              onClick={onToggleSmartSelect}
+              aria-pressed={smartSelect}
+              title="智能选牌：桌面有牌且未选牌时，点击一张牌自动凑齐能管上的组合（自动避开同花顺 / 炸弹里的牌）；关闭则为纯手动点选"
+            >
+              智能选牌 {smartSelect ? '开' : '关'}
+            </button>
+          ) : null}
           <button type="button" className="btn btn--ghost" onClick={onPass} disabled={!canPass}>
             不出
           </button>

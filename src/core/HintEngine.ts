@@ -255,10 +255,12 @@ function compareHintPlays(a: HintPlay, b: HintPlay): number {
 }
 
 /**
- * 检索所有能压过 lastPlay 的合法出牌方案（lastPlay 为 null 表示轮到自己领出）。
- * 返回结果按代价从低到高排序并去重；无可行方案时返回空数组。
+ * 枚举全部能压过 lastPlay 的合法出牌组合（lastPlay 为 null 表示轮到自己领出）。
+ * 与 findHintPlays 的区别是【不做牌型级去重】，保留使用不同牌张副本的等价组合，
+ * 供智能提示（避开拆散高价值组合）与智能选牌（避开同花顺里那张 5）复用。
+ * 返回结果按基础代价从低到高排序；无可行方案时返回空数组。
  */
-export function findHintPlays(
+export function collectHintPlays(
   hand: readonly Card[],
   level: Level,
   lastPlay: EvaluatedHand | null,
@@ -291,6 +293,24 @@ export function findHintPlays(
   }
 
   plays.sort(compareHintPlays);
+  return plays;
+}
+
+/** 同一牌型解释（种类 + 张数 + 炸弹等级 + 点数）的去重键 */
+export function hintPlayKey(play: HintPlay): string {
+  return comboKey(play);
+}
+
+/**
+ * 检索所有能压过 lastPlay 的合法出牌方案（lastPlay 为 null 表示轮到自己领出）。
+ * 返回结果按代价从低到高排序并去重；无可行方案时返回空数组。
+ */
+export function findHintPlays(
+  hand: readonly Card[],
+  level: Level,
+  lastPlay: EvaluatedHand | null,
+): HintPlay[] {
+  const plays = collectHintPlays(hand, level, lastPlay);
   const seen = new Set<string>();
   const result: HintPlay[] = [];
   for (const play of plays) {

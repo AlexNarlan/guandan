@@ -95,8 +95,12 @@ export interface RoundResult {
   readonly upgrade: 1 | 2 | 3;
   /** 是否双下（头游二游同队提前结束） */
   readonly isDoubleDown: boolean;
-  /** 胜方下一局要打的级数 */
+  /** 胜方在本局开始前所处的级数（用于展示「升 X 级：A → B」） */
+  readonly winnerLevelBefore: Level;
+  /** 胜方下一局要打的级数（= 胜方升级后的级数，也是下一局全桌主牌） */
   readonly nextLevel: Level;
+  /** 结算后双方各自的级数（胜方已升级，败方保持不变） */
+  readonly teamLevelsAfter: TeamLevels;
   /** 是否已打过 A */
   readonly passedA: boolean;
   /** 下一局进贡模式：双下 → 双贡；否则 → 单贡 */
@@ -142,6 +146,75 @@ export function advanceLevel(level: Level, upgrade: number): LevelAdvance {
 }
 
 // ---------------------------------------------------------------------------
+// 双队独立级数制
+// ---------------------------------------------------------------------------
+
+/** 双队独立级数：南北队与东西队各自独立维护当前所打的级数（初始均为 2） */
+export interface TeamLevels {
+  readonly northSouth: Level;
+  readonly eastWest: Level;
+}
+
+/** 首局时两队的初始级数 */
+export const INITIAL_TEAM_LEVELS: TeamLevels = { northSouth: '2', eastWest: '2' };
+
+/** 读取某支队伍当前的级数 */
+export function levelOfTeam(teamLevels: TeamLevels, team: Team): Level {
+  return team === 'northSouth' ? teamLevels.northSouth : teamLevels.eastWest;
+}
+
+/** 记分状态：两队各自的级数 + 本局实际所打的级牌（由上一局胜方决定） */
+export interface MatchLevels extends TeamLevels {
+  readonly activeLevel: Level;
+}
+
+/** 新开一场比赛时的初始级数状态（两队均打 2，本局打 2） */
+export function createMatchLevels(): MatchLevels {
+  return { ...INITIAL_TEAM_LEVELS, activeLevel: '2' };
+}
+
+export interface TeamLevelAdvance {
+  /** 升级后双方的级数（只有胜方推进，败方不变） */
+  readonly teamLevels: TeamLevels;
+  /** 下一局全桌主牌级牌（= 胜方升级后的级数） */
+  readonly activeLevel: Level;
+  readonly passedA: boolean;
+}
+
+/**
+ * 双队独立级数制下的升级：
+ * - 只推进【胜方自己】的级数（升 upgrade 级），败方级数保持不变；
+ * - 例如南北打 3、东西打 2，本局东西双下升 3 级 → 东西 2→5，南北仍为 3；
+ *   下一局全桌主牌（activeLevel）切换为胜方东西队的 5。
+ */
+export function advanceTeamLevels(
+  teamLevels: TeamLevels,
+  winningTeam: Team,
+  upgrade: number,
+): TeamLevelAdvance {
+  const before = levelOfTeam(teamLevels, winningTeam);
+  const advanced = advanceLevel(before, upgrade);
+  const next: TeamLevels =
+    winningTeam === 'northSouth'
+      ? { ...teamLevels, northSouth: advanced.level }
+      : { ...teamLevels, eastWest: advanced.level };
+  return { teamLevels: next, activeLevel: advanced.level, passedA: advanced.passedA };
+}
+
+/** 按本局结算结果推进双方级数（纯函数，便于 UI 状态与测试复用） */
+export function applyRoundResultToLevels(
+  teamLevels: TeamLevels,
+  result: Pick<RoundResult, 'winningTeam' | 'upgrade'>,
+): TeamLevelAdvance {
+  return advanceTeamLevels(teamLevels, result.winningTeam, result.upgrade);
+}
+
+/** 顶部状态栏展示文本，如「南北: 打3 | 东西: 打5 · 本局打 5」 */
+export function formatLevelStatus(teamLevels: TeamLevels, activeLevel: Level): string {
+  return `南北: 打${teamLevels.northSouth} | 东西: 打${teamLevels.eastWest} · 本局打 ${activeLevel}`;
+}
+
+// ---------------------------------------------------------------------------
 // 单局状态机
 // ---------------------------------------------------------------------------
 
@@ -154,11 +227,15 @@ export interface GameRoundInit {
   readonly hands: Record<Seat, readonly Card[]>;
   /** 第一手领出者 */
   readonly firstLead: Seat;
+  /** 南北队 / 东西队各自当前级数；缺省时两队均按本局 level 初始化 */
+  readonly teamLevels?: TeamLevels;
 }
 
 export class GameRound {
   readonly level: Level;
   readonly roundNumber: number;
+  /** 两队各自的当前级数（用于双队独立级数制升级计算） */
+  readonly teamLevels: TeamLevels;
 
   private readonly hands: Record<Seat, Card[]>;
   private turn: Seat;
@@ -173,6 +250,7 @@ export class GameRound {
   constructor(init: GameRoundInit) {
     this.level = init.level;
     this.roundNumber = init.roundNumber ?? 1;
+    this.teamLevels = init.teamLevels ?? { northSouth: this.level, eastWest: this.level };
 
     const seenIds = new Set<string>();
     this.hands = { north: [], south: [], east: [], west: [] };
@@ -477,7 +555,9 @@ export class GameRound {
       lastPlace = [fourth];
     }
 
-    const advanced = advanceLevel(this.level, upgrade);
+    // 双队独立级数制：只按【胜方自己】的级数推进，败方级数保持不变
+    const winnerLevelBefore = levelOfTeam(this.teamLevels, winningTeam);
+    const teamAdvance = advanceTeamLevels(this.teamLevels, winningTeam, upgrade);
     const result: RoundResult = {
       roundNumber: this.roundNumber,
       levelPlayed: this.level,
@@ -490,8 +570,10 @@ export class GameRound {
       winningTeam,
       upgrade,
       isDoubleDown,
-      nextLevel: advanced.level,
-      passedA: advanced.passedA,
+      winnerLevelBefore,
+      nextLevel: teamAdvance.activeLevel,
+      teamLevelsAfter: teamAdvance.teamLevels,
+      passedA: teamAdvance.passedA,
       tributeModeForNextRound: isDoubleDown ? 'double' : 'single',
     };
     this.roundResult = result;
