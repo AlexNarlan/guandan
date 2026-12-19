@@ -431,7 +431,36 @@ describe('级数推进与贡牌', () => {
     expect(advanceLevel('10', 2)).toEqual({ level: 'Q', passedA: false });
     expect(advanceLevel('K', 1)).toEqual({ level: 'A', passedA: false });
     expect(advanceLevel('A', 1)).toEqual({ level: 'A', passedA: true });
-    expect(advanceLevel('Q', 3)).toEqual({ level: 'A', passedA: true });
+    // 在 Q 或 K 升级抵达 / 跨过 A 都停在 A 且未过 A，必须实打一局打 A 并获胜才算过 A
+    expect(advanceLevel('Q', 3)).toEqual({ level: 'A', passedA: false });
+    expect(advanceLevel('K', 3)).toEqual({ level: 'A', passedA: false });
+  });
+
+  it('过 A 规则：在 K 升级跨过 A 只停在 A 且未过 A；本局打 A 并获胜才算过 A', () => {
+    const deal = (level: Level) => {
+      const north = cards('LJ');
+      const east = cards('S3', 'S4');
+      const south = cards('BJ');
+      const west = cards('S5', 'S6');
+      const round = new GameRound({
+        level,
+        roundNumber: 1,
+        hands: { north, east, south, west },
+        firstLead: 'north',
+      });
+      round.play('north', [north[0]]);
+      round.pass('east');
+      round.play('south', [south[0]]);
+      return round.result!;
+    };
+
+    const fromKing = deal('K');
+    expect(fromKing.nextLevel).toBe('A');
+    expect(fromKing.passedA).toBe(false);
+
+    const atAce = deal('A');
+    expect(atAce.nextLevel).toBe('A');
+    expect(atAce.passedA).toBe(true);
   });
 
   it('selectTributeCard：取除红桃级牌外牌面最大的牌', () => {
@@ -495,7 +524,8 @@ describe('双队独立级数制：南北与东西各自维护当前级数', () =
     const nsWin = advanceTeamLevels({ northSouth: 'K', eastWest: '5' }, 'northSouth', 2);
     expect(nsWin.teamLevels).toEqual({ northSouth: 'A', eastWest: '5' });
     expect(nsWin.activeLevel).toBe('A');
-    expect(nsWin.passedA).toBe(true);
+    // 从 K 升到 A 只是抵达 A，尚未真正过 A
+    expect(nsWin.passedA).toBe(false);
 
     // 单贡模式（一四名）只升 1 级，同样只影响胜方
     const oneUp = advanceTeamLevels({ northSouth: '5', eastWest: 'A' }, 'eastWest', 1);

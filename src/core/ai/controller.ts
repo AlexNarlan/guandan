@@ -67,6 +67,7 @@ export function buildAIPlayerObservation(
     passHistory: Object.freeze(collectPassHistory(round.events)),
     lastPlay: round.lastValidMove,
     lastMoveBy: round.lastMoveBy,
+    consecutivePasses: round.consecutivePasses,
   };
   return Object.freeze(observation);
 }

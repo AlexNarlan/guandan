@@ -138,10 +138,17 @@ export interface LevelAdvance {
   readonly passedA: boolean;
 }
 
+/**
+ * 级数推进：
+ * - 只有本局本身就是打 A（level === 'A'）并获胜，才算真正过 A；
+ * - 在 K 或更低级数升级抵达 / 跨过 A，均停在 'A' 且 marked passedA = false，
+ *   必须实打一局打 A 并获胜才能过 A。
+ */
 export function advanceLevel(level: Level, upgrade: number): LevelAdvance {
+  if (level === 'A') return { level: 'A', passedA: true };
   const currentIndex = NORMAL_RANKS.indexOf(level);
   const targetIndex = currentIndex + upgrade;
-  if (targetIndex >= NORMAL_RANKS.length) return { level: 'A', passedA: true };
+  if (targetIndex >= NORMAL_RANKS.length) return { level: 'A', passedA: false };
   return { level: NORMAL_RANKS[targetIndex], passedA: false };
 }
 
@@ -191,6 +198,7 @@ export function advanceTeamLevels(
   teamLevels: TeamLevels,
   winningTeam: Team,
   upgrade: number,
+  playedLevel?: Level,
 ): TeamLevelAdvance {
   const before = levelOfTeam(teamLevels, winningTeam);
   const advanced = advanceLevel(before, upgrade);
@@ -198,7 +206,9 @@ export function advanceTeamLevels(
     winningTeam === 'northSouth'
       ? { ...teamLevels, northSouth: advanced.level }
       : { ...teamLevels, eastWest: advanced.level };
-  return { teamLevels: next, activeLevel: advanced.level, passedA: advanced.passedA };
+  // 过 A 以「本局实际所打级数」为准：只有本局就是打 A 且获胜才算过 A
+  const passedA = playedLevel !== undefined ? playedLevel === 'A' : advanced.passedA;
+  return { teamLevels: next, activeLevel: advanced.level, passedA };
 }
 
 /** 按本局结算结果推进双方级数（纯函数，便于 UI 状态与测试复用） */
@@ -557,7 +567,7 @@ export class GameRound {
 
     // 双队独立级数制：只按【胜方自己】的级数推进，败方级数保持不变
     const winnerLevelBefore = levelOfTeam(this.teamLevels, winningTeam);
-    const teamAdvance = advanceTeamLevels(this.teamLevels, winningTeam, upgrade);
+    const teamAdvance = advanceTeamLevels(this.teamLevels, winningTeam, upgrade, this.level);
     const result: RoundResult = {
       roundNumber: this.roundNumber,
       levelPlayed: this.level,
@@ -733,7 +743,7 @@ export function formatRoundEvent(event: RoundEvent): string {
       const placement = r.isDoubleDown
         ? `头游 ${seatLabel(r.first)}、二游 ${seatLabel(r.second)}（双下），败方 ${r.lastPlace.map(seatLabel).join('、')} 并列末游`
         : `头游 ${seatLabel(r.first)}、二游 ${seatLabel(r.second)}、三游 ${seatLabel(r.third as Seat)}、末游 ${seatLabel(r.fourth as Seat)}`;
-      const levelText = r.passedA ? '成功过 A！' : `下一局打 ${r.nextLevel}`;
+      const levelText = r.passedA ? '成功过 A · 赢得整场大胜利！' : `下一局打 ${r.nextLevel}`;
       return `#${event.seq} ★ 本局结束：${placement}；${teamLabel(r.winningTeam)} 升 ${r.upgrade} 级，${levelText}`;
     }
   }

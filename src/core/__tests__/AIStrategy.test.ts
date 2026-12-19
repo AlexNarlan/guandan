@@ -38,6 +38,7 @@ function makeObservation(params: {
   handCounts?: Partial<Record<Seat, number>>;
   playedCards?: readonly Card[];
   passHistory?: readonly PublicPassRecord[];
+  consecutivePasses?: number;
 }): AIPlayerObservation {
   const level = params.level ?? '2';
   const self = params.self ?? 'south';
@@ -58,6 +59,7 @@ function makeObservation(params: {
     passHistory: params.passHistory ?? [],
     lastPlay: params.lastPlay ?? null,
     lastMoveBy: params.lastMoveBy ?? null,
+    consecutivePasses: params.consecutivePasses ?? 0,
   };
 }
 
@@ -77,6 +79,7 @@ describe('防作弊：AIPlayerObservation 严格只读且不含其他玩家手�
     const observation = buildAIPlayerObservation(round, 'north');
     expect(Object.keys(observation).sort()).toEqual(
       [
+        'consecutivePasses',
         'hand',
         'handCounts',
         'lastMoveBy',
@@ -95,6 +98,7 @@ describe('防作弊：AIPlayerObservation 严格只读且不含其他玩家手�
     expect(Object.isFrozen(observation.passHistory)).toBe(true);
     expect(observation.self).toBe('north');
     expect(observation.partner).toBe('south');
+    expect(observation.consecutivePasses).toBe(round.consecutivePasses);
     expect(observation.hand).toHaveLength(round.handSizeOf('north'));
     expect(observation.handCounts.north).toBe(round.handSizeOf('north'));
     expect(observation.playedCards.length).toBeGreaterThan(0);
@@ -328,6 +332,20 @@ describe('智能还贡：不破坏炸弹 / 顺子 / 连对，优先还最孤立�
       '2',
     );
     expect(after.handCount).toBeLessThanOrEqual(before.handCount);
+  });
+
+  it('保护级牌：优先还普通牌，避免把非红桃级牌主牌白送对手；全是级牌时仍能正常还出', () => {
+    // 打 5：♠5 / ♣5 是非红桃级牌（有效值 15），合法还贡池里还有 ♠3 / ♠9 时应还普通牌
+    const hand = cards('S5', 'C5', 'S3', 'S9', 'H5');
+    const chosen = chooseSmartReturnCard(hand, '5');
+    expect(chosen).not.toBeNull();
+    expect(chosen!.rank).not.toBe('5');
+
+    // 合法还贡池（非逢人配 ≤10）全部是级牌时，正常还出其中一张级牌
+    const onlyLevel = cards('S5', 'C5', 'H5');
+    const forced = chooseSmartReturnCard(onlyLevel, '5');
+    expect(forced).not.toBeNull();
+    expect(forced!.rank).toBe('5');
   });
 });
 

@@ -1261,67 +1261,13 @@ function compareBombDecompositions(a: HandDecomposition, b: HandDecomposition): 
 }
 
 /**
- * 兜底生成与已有方案不同的拆牌备选：把某个多张组拆成单张（优先拆非炸弹组，
- * 尽量保留炸弹 / 同花顺数量），用于保证方案 4 / 5 切换时一定能看到布局变化。
- */
-function splitVariant(
-  source: HandDecomposition,
-  level: Level,
-  variantIndex: number,
-): HandDecomposition | null {
-  const splittable = source.groups
-    .filter((group) => group.cards.length >= 2)
-    .sort((a, b) => {
-      const aBomb = a.isBomb ? 1 : 0;
-      const bBomb = b.isBomb ? 1 : 0;
-      if (aBomb !== bBomb) return aBomb - bBomb;
-      return b.cards.length - a.cards.length;
-    });
-  if (splittable.length === 0) return null;
-  const picked = splittable[variantIndex % splittable.length];
-  const groups: DecomposedGroup[] = [];
-  for (const group of source.groups) {
-    if (group !== picked) {
-      groups.push(group);
-      continue;
-    }
-    for (const card of group.cards) {
-      const hand = evaluateAs([card], level, 'single') ?? evaluate([card], level);
-      if (!hand) continue;
-      groups.push({
-        cards: [card],
-        hand,
-        kind: 'single',
-        label: patternGroupLabel('single', hand.length),
-        value: hand.value,
-        isBomb: false,
-        bombTier: hand.bombTier,
-        wildsUsed: isWildCard(card, level) ? 1 : 0,
-      });
-    }
-  }
-  const bombValue = groups.reduce(
-    (sum, group) => (group.isBomb ? sum + group.bombTier * 100 + group.value : sum),
-    0,
-  );
-  return {
-    level,
-    label: '拆牌备选',
-    groups,
-    handCount: groups.length,
-    bombValue,
-    wildsWasted: 0,
-    levelSequencePenalty: 0,
-  };
-}
-
-/**
  * 生成固定顺序的智能理牌方案：
  *   1. 手数最少
  *   2. 炸弹 / 同花顺最多
  *   3. 残局动态推荐
  *   4/5. 连对三带二优先 / 顺子钢板优先 / 三带二优先 / 逢人配留炸弹等额外策略
- * 方案 4 / 5 不足时用拆牌备选补齐，保证设置里的 1 ~ 5 套上限真实可切换。
+ * 所有策略结果按分组签名去重：实际有几套互不相同的合理方案就展示几套，
+ * 绝不为了凑方案数量而把顺子 / 三带二等成手牌型拆碎成单张。
  */
 function buildDecompositionVariants(
   hand: readonly Card[],
@@ -1336,44 +1282,19 @@ function buildDecompositionVariants(
   const usedSignatures = new Set<string>();
   const signatureOf = (candidate: HandDecomposition): string =>
     decompositionSignature(candidate.groups);
-  const pushPlan = (candidate: HandDecomposition, force = false): boolean => {
+  const pushPlan = (candidate: HandDecomposition, label?: string): boolean => {
     if (plans.length >= MAX_PLAN_VARIANTS) return false;
-    const signature = signatureOf(candidate);
-    if (!force && usedSignatures.has(signature)) return false;
+    const labeled = label ? { ...candidate, label } : candidate;
+    const signature = signatureOf(labeled);
+    if (usedSignatures.has(signature)) return false;
     usedSignatures.add(signature);
-    plans.push(candidate);
+    plans.push(labeled);
     return true;
-  };
-  /**
-   * 先尝试直接加入；若与已有方案（或需为后续方案预留的签名）重复，
-   * 尝试拆牌兜底；最后才强制加入，保证固定方案位不缺失。
-   */
-  const pushWithFallback = (
-    candidate: HandDecomposition,
-    label: string,
-    fallbackSource: HandDecomposition,
-    avoidSignatures: ReadonlySet<string> = new Set(),
-  ): void => {
-    const labeled = { ...candidate, label };
-    const labeledSig = signatureOf(labeled);
-    if (!usedSignatures.has(labeledSig) && !avoidSignatures.has(labeledSig)) {
-      pushPlan(labeled, true);
-      return;
-    }
-    for (let index = 0; index < 4; index += 1) {
-      const split = splitVariant(fallbackSource, level, index);
-      if (!split) break;
-      const candidateSplit = { ...split, label };
-      const splitSig = signatureOf(candidateSplit);
-      if (usedSignatures.has(splitSig) || avoidSignatures.has(splitSig)) continue;
-      if (pushPlan(candidateSplit, true)) return;
-    }
-    pushPlan(labeled, true);
   };
 
   // 方案 1：手数最少（与最优拆牌结果保持一致）
   const minimal = decomposeHand(hand, level);
-  pushPlan({ ...minimal, label: '手数最少' }, true);
+  pushPlan({ ...minimal, label: '手数最少' });
 
   // 预先计算方案 3：残局动态推荐（只使用已出明牌 + 自己手牌做减法）
   const preserved = preservedControlRanks(hand, level, context?.playedCards ?? []);
@@ -1398,35 +1319,18 @@ function buildDecompositionVariants(
       return !usedSignatures.has(signature) && !avoidForBomb.has(signature);
     }) ??
     bombCandidates.find((candidate) => !usedSignatures.has(signatureOf(candidate))) ??
-    bombCandidates[0] ??
-    minimal;
-  pushWithFallback(bombChoice, '炸弹/同花顺最多', minimal, avoidForBomb);
+    null;
+  if (bombChoice) pushPlan({ ...bombChoice, label: '炸弹/同花顺最多' });
 
-  // 方案 3：残局动态推荐
+  // 方案 3：残局动态推荐（仅当与已有方案真正不同时才展示）
   if (!usedSignatures.has(dynamicSignature)) {
-    pushPlan({ ...dynamicChoice, label: '残局动态推荐' }, true);
-  } else {
-    let added = false;
-    for (let index = 0; index < 4 && !added; index += 1) {
-      const split = splitVariant(dynamicChoice, level, index);
-      if (!split) break;
-      if (pushPlan({ ...split, label: '残局动态推荐' })) added = true;
-    }
-    if (!added) pushPlan({ ...dynamicChoice, label: '残局动态推荐' }, true);
+    pushPlan({ ...dynamicChoice, label: '残局动态推荐' });
   }
 
-  // 方案 4 / 5：额外策略优先，不足则用拆牌备选补齐
+  // 方案 4 / 5：额外策略按顺序去重加入，不做任何拆牌凑数
   for (const style of EXTRA_PLAN_STYLES) {
     if (plans.length >= MAX_PLAN_VARIANTS) break;
     pushPlan(runMode(hand, level, style));
-  }
-  for (const source of [...plans]) {
-    if (plans.length >= MAX_PLAN_VARIANTS) break;
-    for (let index = 0; index < 4 && plans.length < MAX_PLAN_VARIANTS; index += 1) {
-      const split = splitVariant(source, level, index);
-      if (!split) break;
-      pushPlan(split);
-    }
   }
   return plans;
 }
@@ -1458,12 +1362,13 @@ function loadVariants(
 }
 
 /**
- * 多套推荐拆牌方案：方案顺序固定为
+ * 多套推荐拆牌方案：方案顺序为
  *   1. 手数最少
  *   2. 炸弹 / 同花顺最多
  *   3. 残局动态推荐（只读已出明牌 + 自己手牌）
- *   4/5. 额外策略（连对三带二优先 / 顺子钢板优先等，不足时用拆牌备选补齐）
- * 最多返回 maxPlans 套（1 ~ 5），每套带直观策略名称标签。
+ *   4/5. 额外策略（连对三带二优先 / 顺子钢板优先等）
+ * 结果按策略去重：最多返回 maxPlans 套（1 ~ 5）；若实际只有更少套互不相同的
+ * 合理方案，就只返回实际数量，不为了凑数而拆牌。
  * 结果按手牌（+ 残局公开信息）缓存，供智能理牌与提示复用。
  */
 export function decomposeHandVariants(
@@ -1555,9 +1460,11 @@ function preferCardId(aId: string, bId: string): number {
  * 智能还贡：对每个合法的 ≤10 候选牌试算“还掉它之后整手牌的最优拆解”，依次比较：
  *   1. 是否拆掉炸弹 / 同花顺 / 顺子 / 连对 / 钢板（不破坏结构优先）；
  *   2. 炸弹价值损失（越小越好）；
- *   3. 剩余手数（越少越好：对整手结构破坏最小）；
- *   4. 顺子中枢度（越低越好：优先还掉不在顺子中枢上的孤立废牌）；
- *   5. 有效点数（越小越好）、牌 id（稳定排序）。
+ *   3. 是否为非红桃级牌主牌（有效值 15）：优先还普通牌，尽量不白送级牌给对手
+ *      （若合法还贡池里全是级牌则此键全部相同，不影响后续比较）；
+ *   4. 剩余手数（越少越好：对整手结构破坏最小）；
+ *   5. 顺子中枢度（越低越好：优先还掉不在顺子中枢上的孤立废牌）；
+ *   6. 有效点数（越小越好）、牌 id（稳定排序）。
  */
 export function chooseSmartReturnCard(hand: readonly Card[], level: Level): Card | null {
   const pool = returnableCards(hand, level);
@@ -1580,10 +1487,13 @@ export function chooseSmartReturnCard(hand: readonly Card[], level: Level): Card
         ? 1
         : 0;
     const bombValueLoss = Math.max(0, base.bombValue - after.bombValue);
+    const isLevelTrump =
+      !isWildCard(card, level) && effectiveRankValue(card.rank, level) === 15 ? 1 : 0;
     const hub = sequenceHubScore(remaining, card.rank);
     const key: readonly number[] = [
       breaksStructure,
       bombValueLoss,
+      isLevelTrump,
       after.handCount,
       hub,
       effectiveRankValue(card.rank, level),

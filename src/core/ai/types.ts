@@ -64,6 +64,8 @@ export interface AIPlayerObservation {
   readonly lastPlay: EvaluatedHand | null;
   /** 当前桌面最大牌型的出牌人；null 表示无人出牌（轮到自己领出） */
   readonly lastMoveBy: Seat | null;
+  /** 当前桌面牌之后已连续 Pass 的次数（公开信息；轮到自己领出时为 0） */
+  readonly consecutivePasses: number;
 }
 
 /** AI 决策：出牌（可指定牌型解释）或 Pass */

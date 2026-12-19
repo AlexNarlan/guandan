@@ -307,34 +307,61 @@ function applyPassToState(state: SimState, seat: Seat): void {
   }
 }
 
-/** 轻量领出：清理最小的非炸弹单张 / 对子，尽量不破坏炸弹 */
+/**
+ * 轻量领出：贴近中级 AI 的正常出牌习惯——
+ * - 优先清理低点数非控制牌组，整组打出（三张按三张出、对子按对子出，不拆三张成对子）；
+ * - 逢人配保留作控制牌，不当作普通单张 15 乱出；
+ * - 只有手里只剩炸弹 / 逢人配时才退而求其次。
+ */
 function pickLead(profile: HandProfile, level: Level): { cards: Card[]; hand: EvaluatedHand } {
-  const options: Array<{ card: Card; value: number; groupSize: number; rank: Rank }> = [];
+  interface LeadOption {
+    readonly cards: Card[];
+    readonly hand: EvaluatedHand;
+    readonly value: number;
+    readonly kindWeight: number;
+  }
+  const options: LeadOption[] = [];
+  const pushOption = (
+    kind: EvaluatedHand['kind'],
+    cards: Card[],
+    value: number,
+    mainRank: Rank,
+    kindWeight: number,
+  ): void => {
+    options.push({
+      cards,
+      hand: quickHand(kind, cards, value, BOMB_TIER.NONE, mainRank),
+      value,
+      kindWeight,
+    });
+  };
+
   for (const [rank, group] of profile.byRank) {
-    if (group.length >= 4) continue;
-    options.push({
-      card: group[0],
-      value: effectiveRankValue(rank, level),
-      groupSize: group.length,
-      rank,
-    });
-  }
-  for (const card of profile.smallJokers) {
-    options.push({ card, value: 16, groupSize: 1, rank: 'smallJoker' });
-  }
-  for (const card of profile.bigJokers) {
-    options.push({ card, value: 17, groupSize: 1, rank: 'bigJoker' });
-  }
-  for (const card of profile.wilds) {
-    options.push({
-      card,
-      value: effectiveRankValue(card.rank, level),
-      groupSize: 1,
-      rank: card.rank,
-    });
+    if (group.length >= 4) continue; // 炸弹保留，不主动拆
+    const value = effectiveRankValue(rank, level);
+    if (group.length === 3) {
+      pushOption('triple', group.slice(0, 3), value, rank, 2);
+    } else if (group.length === 2) {
+      pushOption('pair', group.slice(0, 2), value, rank, 1);
+    } else {
+      pushOption('single', group.slice(0, 1), value, rank, 0);
+    }
   }
 
+  // 王：成对按对子出，余单按单张出（王天然是控制牌）
+  const pushJokers = (list: readonly Card[], rank: Rank, value: number): void => {
+    if (list.length >= 2) {
+      pushOption('pair', list.slice(0, 2), value, rank, 1);
+      if (list.length % 2 === 1) pushOption('single', list.slice(-1), value, rank, 0);
+    } else if (list.length === 1) {
+      pushOption('single', [list[0]], value, rank, 0);
+    }
+  };
+  pushJokers(profile.smallJokers, 'smallJoker', 16);
+  pushJokers(profile.bigJokers, 'bigJoker', 17);
+
   if (options.length === 0) {
+    // 只剩炸弹与 / 或逢人配：优先出最小炸弹；否则只能把逢人配当单张打出
     let bestRank: NormalRank | null = null;
     let bestValue = Infinity;
     for (const [rank, group] of profile.byRank) {
@@ -352,33 +379,20 @@ function pickLead(profile: HandProfile, level: Level): { cards: Card[]; hand: Ev
         hand: quickHand('bomb', cards, bestValue, bombTierOfSize(cards.length), bestRank),
       };
     }
-    const card = profile.hand[0];
+    const card = profile.wilds[0] ?? profile.hand[0];
     return { cards: [card], hand: quickSingle(card, level) };
   }
 
   options.sort((a, b) => {
+    const aControl = a.value >= 14 ? 1 : 0;
+    const bControl = b.value >= 14 ? 1 : 0;
+    if (aControl !== bControl) return aControl - bControl;
     if (a.value !== b.value) return a.value - b.value;
-    const aPair = a.groupSize >= 2 ? 1 : 0;
-    const bPair = b.groupSize >= 2 ? 1 : 0;
-    return bPair - aPair;
+    if (a.kindWeight !== b.kindWeight) return a.kindWeight - b.kindWeight;
+    return b.cards.length - a.cards.length;
   });
   const best = options[0];
-  if (
-    best.groupSize >= 2 &&
-    best.rank !== 'smallJoker' &&
-    best.rank !== 'bigJoker' &&
-    best.value < 15
-  ) {
-    const group = profile.byRank.get(best.rank as NormalRank);
-    if (group && group.length >= 2) {
-      const cards = group.slice(0, 2);
-      return {
-        cards,
-        hand: quickHand('pair', cards, best.value, BOMB_TIER.NONE, best.rank),
-      };
-    }
-  }
-  return { cards: [best.card], hand: quickSingle(best.card, level) };
+  return { cards: best.cards, hand: best.hand };
 }
 
 
@@ -460,10 +474,13 @@ interface RolloutOutcome {
   readonly oppRemaining: number;
 }
 
+/** 仅统计两名真实对手（非自己、非对家）的剩余手牌数之和 */
 function remainingOfOpponents(state: SimState, self: Seat): number {
+  const partner = partnerOf(self);
   let total = 0;
   for (const seat of SEATS) {
-    if (seat !== self) total += state.hands[seat].length;
+    if (seat === self || seat === partner) continue;
+    total += state.hands[seat].length;
   }
   return total;
 }
@@ -488,7 +505,7 @@ function simulateFromCandidate(
     turn: observation.self,
     lastPlay: observation.lastPlay,
     lastMoveBy: observation.lastMoveBy,
-    passes: 0,
+    passes: Math.max(0, observation.consecutivePasses),
   };
 
   if (candidate === null) {
@@ -534,6 +551,7 @@ function simulateFromCandidate(
   const selfRemaining = state.hands[observation.self].length;
   const oppRemaining = remainingOfOpponents(state, observation.self);
   const selfTeam = teamOf(observation.self);
+  const opponentTeam: Team = selfTeam === 'northSouth' ? 'eastWest' : 'northSouth';
   let selfTeamRemaining = selfRemaining;
   let oppTeamRemaining = 0;
   for (const seat of SEATS) {
@@ -541,7 +559,7 @@ function simulateFromCandidate(
     else oppTeamRemaining += state.hands[seat].length;
   }
   return {
-    winnerTeam: selfTeamRemaining <= oppTeamRemaining ? selfTeam : teamOf(partnerOf(observation.self)),
+    winnerTeam: selfTeamRemaining <= oppTeamRemaining ? selfTeam : opponentTeam,
     selfRemaining,
     oppRemaining,
   };
@@ -647,8 +665,12 @@ function buildPimcOptions(
 
 function shouldRunPimc(observation: AIPlayerObservation, options: readonly PimcOption[]): boolean {
   if (options.length < 2) return false;
+  // 只看两名真实对手（不含对家），避免被队友剩牌少误触发推演
   const otherActive = SEATS.filter(
-    (seat) => seat !== observation.self && (observation.handCounts[seat] ?? 0) > 0,
+    (seat) =>
+      seat !== observation.self &&
+      seat !== observation.partner &&
+      (observation.handCounts[seat] ?? 0) > 0,
   );
   const minOther =
     otherActive.length > 0

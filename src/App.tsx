@@ -933,7 +933,9 @@ function ResultOverlay({ result, onNextRound, onRestart }: ResultOverlayProps) {
           </strong>
         </div>
         <div className="result-panel__next">
-          {result.passedA ? '成功过 A！' : `下一局全桌主牌：打 ${result.nextLevel}`}
+          {result.passedA
+            ? '成功过 A · 赢得整场大胜利！'
+            : `下一局全桌主牌：打 ${result.nextLevel}`}
         </div>
         <div className="result-panel__levels">
           {formatLevelStatus(result.teamLevelsAfter, result.nextLevel)}
@@ -941,12 +943,20 @@ function ResultOverlay({ result, onNextRound, onRestart }: ResultOverlayProps) {
         <div className="result-panel__tribute">{tributeNote}</div>
 
         <div className="result-panel__actions">
-          <button type="button" className="btn btn--primary" onClick={onNextRound}>
-            再来一局
-          </button>
-          <button type="button" className="btn btn--ghost" onClick={onRestart}>
-            重新开始（回到打 2）
-          </button>
+          {result.passedA ? (
+            <button type="button" className="btn btn--primary" onClick={onRestart}>
+              开启新循环（回到打 2）
+            </button>
+          ) : (
+            <>
+              <button type="button" className="btn btn--primary" onClick={onNextRound}>
+                再来一局
+              </button>
+              <button type="button" className="btn btn--ghost" onClick={onRestart}>
+                重新开始（回到打 2）
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

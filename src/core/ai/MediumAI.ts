@@ -269,21 +269,6 @@ function chooseFollow(observation: AIPlayerObservation): AIDecision {
       }
       // 不紧急且会拆炸弹：放弃用同牌型硬跟，转入炸弹评估（通常 Pass 保留炸弹）
     }
-    scored.sort((a, b) => {
-      if (a.penalty !== b.penalty) return a.penalty - b.penalty;
-      if (a.candidate.wildsUsed !== b.candidate.wildsUsed) {
-        return a.candidate.wildsUsed - b.candidate.wildsUsed;
-      }
-      if (a.candidate.value !== b.candidate.value) return a.candidate.value - b.candidate.value;
-      return a.candidate.length - b.candidate.length;
-    });
-    const best = scored[0];
-    const breaksBomb = best.penalty >= 2;
-    const finishesSoon = remainingHandCount(hand, best.candidate.cards, observation.level) <= 1;
-    if (!breaksBomb || finishesSoon) {
-      return playDecision(best.candidate);
-    }
-    // 不紧急且会拆炸弹：放弃用同牌型硬跟，转入炸弹评估（通常 Pass 保留炸弹）
   }
 
   // 4. 炸弹：只在对手快跑（≤6 张）或自己两手内可走完冲刺时使用

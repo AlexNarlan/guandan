@@ -75,14 +75,16 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
     expect(variants[0].groups).toEqual([]);
   });
 
-  it('每套方案附直观策略名称标签，前 3 套固定为 手数最少 / 炸弹同花顺最多 / 残局动态推荐', () => {
+  it('每套方案附直观策略名称标签；策略重复时不凑数、不挂"拆牌备选"', () => {
     // 黑桃 6-10 同花顺 + 另外三张 6：方案 1 保留同花顺，方案 2 保留 4 张 6 炸弹
     const hand = cards('S6', 'S7', 'S8', 'S9', 'S10', 'C6', 'D6', 'H6');
     const variants = decomposeHandVariants(hand, '2', 5);
     const labels = variants.map((variant) => variant.label);
     expect(labels[0]).toBe('手数最少');
     expect(labels[1]).toBe('炸弹/同花顺最多');
-    expect(labels[2]).toBe('残局动态推荐');
+    // 各策略结果去重后有几套展示几套：不为了凑满 5 套而强行拆牌
+    const signatures = variants.map((variant) => signatureOf(variant.groups));
+    expect(new Set(signatures).size).toBe(variants.length);
     const allowed = new Set([
       '手数最少',
       '炸弹/同花顺最多',
@@ -93,9 +95,21 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
       '逢人配留炸弹',
       '顺子优先',
       '点数优先',
-      '拆牌备选',
     ]);
     for (const label of labels) expect(allowed.has(label)).toBe(true);
+    expect(labels).not.toContain('拆牌备选');
+  });
+
+  it('只有一套合理方案时不强行拆散炸弹 / 顺子凑数，也不挂"拆牌备选"', () => {
+    // 只有 4 张 3 的炸弹：所有策略都得到同一套方案，不应为了凑满 5 套而拆成单张
+    const hand = cards('S3', 'C3', 'D3', 'H3');
+    const variants = decomposeHandVariants(hand, '2', 5);
+    expect(variants).toHaveLength(1);
+    expect(variants[0].label).toBe('手数最少');
+    expect(variants[0].groups).toHaveLength(1);
+    expect(variants[0].groups[0].kind).toBe('bomb');
+    expect(variants[0].groups[0].cards).toHaveLength(4);
+    expect(variants.every((variant) => variant.label !== '拆牌备选')).toBe(true);
   });
 
   it('上限 1 ~ 5 均真实生效：方案 4 / 5 与前三套互不相同，且方案 2 炸弹组数不少于方案 1', () => {
@@ -179,9 +193,13 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
       ),
     ).toBe(true);
 
-    // 未传残局公开信息时，方案 3 仍固定为残局动态推荐（仅用自己手牌推断，不读暗牌）
+    // 未传残局公开信息时：没有额外断张信息，残局动态推荐与手数最少一致，
+    // 去重后不再重复展示，也不为了凑数强行拆牌
     const base = decomposeHandVariants(hand, '2', 5);
-    expect(base[2].label).toBe('残局动态推荐');
+    expect(base[0].label).toBe('手数最少');
+    expect(base.some((variant) => variant.label === '残局动态推荐')).toBe(false);
+    expect(base.some((variant) => variant.label === '拆牌备选')).toBe(false);
+    expect(new Set(base.map((variant) => signatureOf(variant.groups))).size).toBe(base.length);
   });
 });
 
@@ -265,11 +283,13 @@ describe('HandDecomposer：逢人配补齐同花顺（4 花色 × 10 个 5 连�
     expect(plan.groups[0].wildsUsed).toBe(1);
   });
 
-  it('同花顺 + 剩余散牌：方案 1 / 方案 3 保留逢人配同花顺，且完整覆盖整手牌', () => {
+  it('同花顺 + 剩余散牌：保留逢人配同花顺，不强制拆牌凑数，且完整覆盖整手牌', () => {
     const hand = cards('S5', 'S6', 'S8', 'S9', 'H2', 'C3');
     const variants = decomposeHandVariants(hand, '2', 3);
-    expect(variants.length).toBeGreaterThanOrEqual(2);
+    expect(variants.length).toBeGreaterThanOrEqual(1);
+    expect(variants.length).toBeLessThanOrEqual(3);
     const minimal = variants[0];
+    expect(minimal.label).toBe('手数最少');
     expect(minimal.groups.some((group) => group.kind === 'straightFlush')).toBe(true);
     expect(minimal.handCount).toBe(2);
     expect(
@@ -277,7 +297,11 @@ describe('HandDecomposer：逢人配补齐同花顺（4 花色 × 10 个 5 连�
         variant.groups.some((group) => group.kind === 'straightFlush' && group.wildsUsed === 1),
       ),
     ).toBe(true);
+    expect(new Set(variants.map((variant) => signatureOf(variant.groups))).size).toBe(
+      variants.length,
+    );
     for (const variant of variants) {
+      expect(variant.label).not.toBe('拆牌备选');
       const ids = variant.groups.flatMap((group) => group.cards.map((card) => card.id));
       expect(new Set(ids).size).toBe(hand.length);
       expect(ids).toHaveLength(hand.length);
