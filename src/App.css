@@ -63,7 +63,7 @@
   top: 38px;
   left: 6px;
   z-index: 70;
-  width: 216px;
+  width: 252px;
   max-width: calc(100% - 12px);
   max-height: calc(100dvh - 46px);
   overflow-y: auto;
@@ -732,40 +732,42 @@
     0 3px 8px rgba(0, 0, 0, 0.38);
 }
 
-/* 皇冠放在牌面左下安全区（手牌从左向右叠放，每张牌只露出左侧，绝不遮挡右邻牌的点花色） */
+/* 皇冠徽章：紧贴牌面左下角边缘（尽量不侵入牌面中央），纯黑圆底 + 亮金皇冠 + 金色细边框 */
 .card__crown {
   position: absolute;
-  left: 3px;
-  bottom: 4px;
-  width: 22px;
-  height: 22px;
+  left: 1px;
+  bottom: 1px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1;
-  color: #5b3a00;
-  background: radial-gradient(circle at 35% 30%, #ffe9a3, #f0b429 62%, #b7791f);
-  border: 1px solid #fff3c4;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  color: #fbbf24;
+  background: #111827;
+  border: 1px solid #fbbf24;
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.5),
+    inset 0 0 2px rgba(251, 191, 36, 0.35);
   pointer-events: none;
 }
 
 .card--lg .card__crown {
-  left: 4px;
-  bottom: 5px;
-  width: 24px;
-  height: 24px;
-  font-size: 14px;
+  left: 2px;
+  bottom: 2px;
+  width: 22px;
+  height: 22px;
+  font-size: 13px;
 }
 
 .card--sm .card__crown {
-  left: 1px;
-  bottom: 1px;
-  width: 13px;
-  height: 13px;
-  font-size: 9px;
+  left: 0;
+  bottom: 0;
+  width: 12px;
+  height: 12px;
+  font-size: 8px;
 }
 
 /* 选中：向上浮起 20px + 阴影 */
@@ -1967,8 +1969,8 @@
   }
 
   .card--sm .card__crown {
-    left: 1px;
-    bottom: 1px;
+    left: 0;
+    bottom: 0;
     width: 10px;
     height: 10px;
     font-size: 7px;
@@ -2007,8 +2009,8 @@
   }
 
   .card--md .card__crown {
-    left: 2px;
-    bottom: 2px;
+    left: 1px;
+    bottom: 1px;
     width: 14px;
     height: 14px;
     font-size: 8px;
@@ -2289,5 +2291,280 @@
 @media (max-height: 430px) {
   .table-center__banner {
     display: none;
+  }
+}
+
+/* ==========================================================================
+   监控模式（AI 明牌调试台）与人类出完牌后的自动观战
+   仅前端 UI 观察层：紧凑迷你牌面 + HandDecomposer 理牌视角 + 暂停 / 继续
+   ========================================================================== */
+
+.seat--north.seat--revealed {
+  width: min(100%, 560px);
+}
+
+.seat__monitor {
+  margin-top: 2px;
+  padding: 2px 3px 3px;
+  border-radius: 7px;
+  border: 1px solid rgba(246, 196, 83, 0.38);
+  background: rgba(4, 16, 11, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.seat__monitor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.seat__monitor-tag {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  color: #ffe8b0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.seat__monitor-sort {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 196, 83, 0.55);
+  background: rgba(246, 196, 83, 0.16);
+  color: #ffe8b0;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.seat__monitor-sort:hover {
+  background: rgba(246, 196, 83, 0.3);
+}
+
+.seat__monitor-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 2px 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.seat__monitor-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+}
+
+.seat__monitor-cards {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.seat__monitor-group-label {
+  padding-left: 1px;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #9be8b0;
+  white-space: nowrap;
+}
+
+/* 迷你牌面：在窄侧栏中自动多排紧凑换行，绝不撑破桌面或遮挡中央出牌区 */
+.card.card--mini {
+  --card-w: 20px;
+  --card-h: 28px;
+  border-radius: 3px;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.card--mini .card__corner--top {
+  top: 1px;
+  left: 2px;
+}
+
+.card--mini .card__corner--bottom {
+  display: none;
+}
+
+.card--mini .card__rank {
+  font-size: 9px;
+  letter-spacing: -0.4px;
+}
+
+.card--mini .card__suit {
+  font-size: 7px;
+  margin-top: 0;
+}
+
+.card--mini .card__center {
+  display: none;
+}
+
+.card--mini .card__center--joker {
+  display: inline;
+  padding: 0;
+  border: none;
+  font-size: 7px;
+  letter-spacing: 0;
+}
+
+.card--mini .card__crown {
+  left: 0;
+  bottom: 0;
+  width: 9px;
+  height: 9px;
+  font-size: 6px;
+  border-width: 1px;
+}
+
+.card--mini.card--wild {
+  box-shadow:
+    0 0 0 1px #f6c453,
+    0 1px 4px rgba(246, 196, 83, 0.7);
+}
+
+/* 监控 / 观战控制条：位于桌面中央显眼位置 */
+.table-center__controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 196, 83, 0.6);
+  background: rgba(4, 16, 11, 0.8);
+  box-shadow: 0 0 14px rgba(246, 196, 83, 0.22);
+}
+
+.chip--monitor {
+  background: rgba(127, 209, 255, 0.18);
+  border: 1px solid rgba(127, 209, 255, 0.55);
+  color: #bfe9ff;
+}
+
+.chip--spectate {
+  background: rgba(155, 232, 176, 0.18);
+  border: 1px solid rgba(155, 232, 176, 0.55);
+  color: #c8f5d4;
+}
+
+.table-center__pause {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 196, 83, 0.78);
+  background: rgba(246, 196, 83, 0.22);
+  color: #ffe8b0;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.table-center__pause:hover {
+  background: rgba(246, 196, 83, 0.34);
+}
+
+.table-center__pause.is-paused {
+  border-color: rgba(155, 232, 176, 0.85);
+  background: rgba(155, 232, 176, 0.26);
+  color: #d6ffe2;
+}
+
+@media (max-height: 560px) {
+  .settings-panel {
+    width: 236px;
+  }
+
+  .seat__monitor {
+    margin-top: 1px;
+    padding: 1px 2px 2px;
+    border-radius: 5px;
+    gap: 1px;
+  }
+
+  .seat__monitor-tag,
+  .seat__monitor-sort {
+    font-size: 8px;
+  }
+
+  .seat__monitor-sort {
+    padding: 0 4px;
+  }
+
+  .seat__monitor-groups {
+    gap: 1px 4px;
+  }
+
+  .seat__monitor-group-label {
+    font-size: 7px;
+  }
+
+  /* 矮屏侧栏空间有限：东 / 西明牌组只靠分组间距区分，隐藏组标签避免撑高座位 */
+  .seat--east .seat__monitor-group-label,
+  .seat--west .seat__monitor-group-label {
+    display: none;
+  }
+
+  .card.card--mini {
+    --card-w: 15px;
+    --card-h: 21px;
+    border-radius: 2px;
+  }
+
+  .card--mini .card__corner--top {
+    top: 1px;
+    left: 1px;
+  }
+
+  .card--mini .card__rank {
+    font-size: 7.5px;
+  }
+
+  .card--mini .card__suit {
+    font-size: 5.5px;
+  }
+
+  .card--mini .card__center--joker {
+    font-size: 6px;
+  }
+
+  .card--mini .card__crown {
+    width: 8px;
+    height: 8px;
+    font-size: 5px;
+  }
+
+  .table-center__controls {
+    gap: 4px;
+    padding: 1px 6px;
+  }
+
+  .table-center__controls .chip {
+    font-size: 8.5px;
+  }
+
+  .table-center__pause {
+    padding: 1px 7px;
+    font-size: 9.5px;
   }
 }

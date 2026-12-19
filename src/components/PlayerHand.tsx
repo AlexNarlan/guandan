@@ -25,6 +25,8 @@ export interface PlayerHandProps {
   /** 选牌提示（牌型 / 是否可出） */
   hint: string;
   hintTone: 'info' | 'ok' | 'warn';
+  /** 人类已出完牌、本局尚未结束的自动观战态（仅影响空手牌文案） */
+  spectating?: boolean;
   /** 理牌按钮文字（显示当前策略名 / 方案序号） */
   sortLabel: string;
   /** 智能理牌分组视图（当前推荐方案）；缺省时按 cards 顺序平铺 */
@@ -105,6 +107,7 @@ export function PlayerHand({
   canHint,
   hint,
   hintTone,
+  spectating = false,
   sortLabel,
   groups,
   eligibleIds,
@@ -406,7 +409,11 @@ export function PlayerHand({
         onPointerDown={handlePointerDown}
       >
         {cards.length === 0 ? (
-          <div className="player-hand__empty">手牌已出完，等待其他玩家行动…</div>
+          <div className="player-hand__empty">
+            {spectating
+              ? '你已出完牌 · 自动观战：已亮出剩余玩家手牌（AI 之间仍保持盲打隔离）'
+              : '手牌已出完，等待其他玩家行动…'}
+          </div>
         ) : groups && groups.length > 0 ? (
           <div className="player-hand__track player-hand__track--groups" style={trackStyle}>
             {groups.map((group, index) => {

@@ -195,8 +195,8 @@ function computeHint(
     if (winners.length === 0) {
       return { hint: `${describeHand(all[0])} 大不过桌面上的牌`, tone: 'warn', valid: false };
     }
-    // 与引擎跟牌规则一致：取能压过的最弱解释
-    return { hint: `可出：${describeHand(winners[winners.length - 1])}`, tone: 'ok', valid: true };
+    // 与引擎规则一致：向上取最大有效点数解释（同花顺等炸弹绝不降级为普通牌型）
+    return { hint: `可出：${describeHand(winners[0])}`, tone: 'ok', valid: true };
   }
   // 与引擎领出规则一致：取最强解释
   return { hint: `可出：${describeHand(all[0])}`, tone: 'ok', valid: true };
@@ -222,6 +222,10 @@ export default function App() {
   const [planIndex, setPlanIndex] = useState(0);
   const [planCount, setPlanCount] = useState(3);
   const [smartSelectOn, setSmartSelectOn] = useState(true);
+  /** 监控模式（AI 明牌调试台，默认关闭）：仅影响 UI 观察层，不改变任何 AI 观测 / 决策 */
+  const [monitorMode, setMonitorMode] = useState(false);
+  /** 监控 / 观战暂停：为 true 时冻结 AI 出牌定时器 */
+  const [paused, setPaused] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [hintNote, setHintNote] = useState<string | null>(null);
   const [flow, setFlow] = useState<TributeFlowState | null>(null);
@@ -236,9 +240,10 @@ export default function App() {
     setGame(next);
   }
 
-  // 轮到 AI 时延迟 0.8 秒自动行动（进贡 / 还贡展示期间暂停，展示结束后再正式进入首轮出牌）
+  // 轮到 AI 时延迟 0.8 秒自动行动（进贡 / 还贡展示期间暂停，展示结束后再正式进入首轮出牌；
+  // 监控 / 观战点击【暂停】时冻结定时器，继续后重新计时恢复出牌）
   useEffect(() => {
-    if (!game || game.result || ceremony) return;
+    if (!game || game.result || ceremony || paused) return;
     const turn = game.round.currentTurn;
     if (turn === HUMAN_SEAT) return;
 
@@ -266,7 +271,7 @@ export default function App() {
     }, AI_DELAY_MS);
 
     return () => window.clearTimeout(timer);
-  }, [game, difficulty, ceremony]);
+  }, [game, difficulty, ceremony, paused]);
 
   // 进贡 / 还贡桌面展示：停留 2.8 秒后自动进入首轮出牌（也可点【立即开始】提前跳过）
   useEffect(() => {
@@ -580,6 +585,20 @@ export default function App() {
     setSoundOn(!mutedNow);
   }
 
+  /** 监控模式开关：关闭监控模式时同时退出暂停状态，恢复 AI 正常出牌 */
+  function handleToggleMonitorMode() {
+    const next = !monitorMode;
+    setMonitorMode(next);
+    if (!next) setPaused(false);
+    playSound('select');
+  }
+
+  /** 监控 / 观战：【暂停】冻结 AI 出牌定时器，【继续】恢复倒计时 */
+  function handleTogglePause() {
+    setPaused((value) => !value);
+    playSound('select');
+  }
+
   /**
    * 开启进贡 / 还贡桌面展示：新一局手牌与首轮领出人已就绪，但先在牌桌中央亮出
    * 进贡牌与还贡牌（谁 ➔ 谁）停留 2.8 秒，随后自动进入首轮出牌（可点【立即开始】跳过）。
@@ -614,6 +633,7 @@ export default function App() {
     };
     hintCursorRef.current = 0;
     lastResultRef.current = null;
+    setPaused(false);
     setFlow(null);
     setSelected(new Set<string>());
     setLockedGroups([]);
@@ -658,6 +678,7 @@ export default function App() {
           : undefined,
     });
     hintCursorRef.current = 0;
+    setPaused(false);
     setSelected(new Set<string>());
     setLockedGroups([]);
     setToast(null);
@@ -721,6 +742,7 @@ export default function App() {
     hintCursorRef.current = 0;
     lastResultRef.current = null;
     pendingTeamLevelsRef.current = null;
+    setPaused(false);
     setFlow(null);
     setCeremony(null);
     setSelected(new Set<string>());
@@ -784,6 +806,24 @@ export default function App() {
       ? new Set<string>(flow.selectedId ? [flow.selectedId] : [])
       : selected;
   const playerIsMyTurn = tributePending ? flow?.stage === 'return' : humanTurn;
+  /**
+   * 人类玩家已出完牌但本局尚未结束（对家 / 对手仍在争夺名次）→ 自动进入观战态：
+   * 仅把剩余未出完牌的各家手牌正面亮给人类观察，AI 之间依然严格盲打隔离。
+   */
+  const spectating =
+    !tributePending && round !== null && !round.isFinished && round.handSizeOf(HUMAN_SEAT) === 0;
+  /**
+   * 亮牌数据（仅 UI 观察层）：开启监控模式或人类出完牌自动观战时，展示三位 AI 的当前手牌。
+   * 绝不注入 AIPlayerObservation，AI 底层决策依然只读取自身手牌与公开信息。
+   */
+  const revealedHands =
+    !tributePending && round !== null && (monitorMode || spectating)
+      ? {
+          north: round.handOf('north'),
+          east: round.handOf('east'),
+          west: round.handOf('west'),
+        }
+      : null;
   const tributePanel =
     tributePending && flow ? (
       <TributeDialog
@@ -821,6 +861,12 @@ export default function App() {
         tributePanel={tributePanel}
         playedCards={tributePending ? [] : playedCards}
         myHand={hand}
+        monitorMode={monitorMode}
+        onToggleMonitorMode={handleToggleMonitorMode}
+        paused={paused}
+        onTogglePause={handleTogglePause}
+        revealedHands={revealedHands}
+        spectating={spectating}
       >
         <PlayerHand
           cards={displayedHand}
@@ -830,8 +876,9 @@ export default function App() {
           canPlay={tributePending ? false : humanTurn && hintInfo.valid}
           canPass={tributePending ? false : humanTurn && lastPlay !== null}
           canHint={tributePending ? false : humanTurn}
-          hint={hintText}
-          hintTone={hintTone}
+          hint={spectating ? '你已出完牌 · 观战中：剩余玩家继续争夺名次' : hintText}
+          hintTone={spectating ? 'info' : hintTone}
+          spectating={spectating}
           sortLabel={sortLabel}
           groups={sortMode === 'plan' ? planGroups : undefined}
           eligibleIds={eligibleIds}

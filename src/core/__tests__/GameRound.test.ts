@@ -369,12 +369,80 @@ describe('逢人配在牌局中的出牌解释', () => {
     return { round, north };
   }
 
-  it('跟牌取“能压过的最弱解释”：3 3 3 + 两张红桃 5 优先作三带二 333 带 55', () => {
+  it('禁止炸弹降级：3 3 3 + 两张红桃 5 跟牌时只能作 5 张 3 炸弹，不能降级为三带二', () => {
     const { round, north } = setupMultiInterpretRound();
     const played = round.play('north', [north[0], north[1], north[2], north[3], north[4]]);
-    expect(played.kind).toBe('fullHouse');
+    expect(played.kind).toBe('bomb');
+    expect(played.bombTier).toBe(BOMB_TIER.FIVE);
     expect(played.value).toBe(3);
-    expect(played.wildAssignments.map((assignment) => assignment.asRank)).toEqual(['5', '5']);
+    expect(played.wildAssignments.map((assignment) => assignment.asRank)).toEqual(['3', '3']);
+  });
+
+  it('禁止炸弹降级：构成同花顺的牌组不能通过 PlayOptions.kind 强制按普通牌型打出', () => {
+    const { round, north } = setupMultiInterpretRound();
+    expect(
+      catchIllegal(() =>
+        round.play('north', [north[0], north[1], north[2], north[3], north[4]], {
+          kind: 'fullHouse',
+        }),
+      ).reason,
+    ).toBe('invalidPattern');
+    // 强制指定炸弹解释仍然合法
+    const played = round.play('north', [north[0], north[1], north[2], north[3], north[4]], {
+      kind: 'bomb',
+    });
+    expect(played.kind).toBe('bomb');
+  });
+
+  it('开局西家出 顺子 顶 7，北家手握 ♠10♠J♠Q♠K♥2 时绝不会将其当普通顺子打出', () => {
+    const north = cards('S10', 'SJ', 'SQ', 'SK', 'H2', 'C9');
+    const east = cards('C3', 'C4');
+    const south = cards('D3', 'D4');
+    const west = cards('S3', 'H4', 'C5', 'D6', 'S7', 'D9');
+    const round = new GameRound({
+      level: '2',
+      hands: { north, east, south, west },
+      firstLead: 'west',
+    });
+
+    // 西家领出普通顺子 34567（顶 7）
+    const led = round.play('west', west.slice(0, 5));
+    expect(led.kind).toBe('straight');
+    expect(led.value).toBe(7);
+    expect(round.currentTurn).toBe('north');
+
+    const flushCards = north.slice(0, 5);
+    // 不能强制降级为普通顺子
+    const validation = round.validatePlay('north', flushCards, { kind: 'straight' });
+    expect(validation).toMatchObject({ ok: false, reason: 'invalidPattern' });
+
+    // 实际打出时永远按最大的 10JQKA 同花顺炸弹解释
+    const played = round.play('north', flushCards);
+    expect(played.kind).toBe('straightFlush');
+    expect(played.bombTier).toBe(BOMB_TIER.STRAIGHT_FLUSH);
+    expect(played.value).toBe(14);
+    expect(played.mainRank).toBe('A');
+  });
+
+  it('同牌型多种逢人配替换时向上取最大有效点数（跟牌也取最大而非最弱）', () => {
+    // 上一手：顺子 23456（顶 6）；北家 4 5 6 7 + 红桃 5 可作 34567(顶 7) 或 45678(顶 8)，都能压过
+    const north = cards('S4', 'C5', 'D6', 'S7', 'H5', 'C9');
+    const east = cards('C8', 'C10');
+    const south = cards('D8', 'D10');
+    const west = cards('S2', 'H3', 'C4', 'D5', 'S6', 'D9');
+    const round = new GameRound({
+      level: '5',
+      hands: { north, east, south, west },
+      firstLead: 'west',
+    });
+    // 西领出 23456 普通顺子（顶 6）
+    expect(round.play('west', west.slice(0, 5)).value).toBe(6);
+    // 北家 4567 + 逢人配：向上取最大有效点数 8（45678），而不是最弱的 7（34567）
+    const played = round.play('north', north.slice(0, 5));
+    expect(played.kind).toBe('straight');
+    expect(played.value).toBe(8);
+    expect(played.mainRank).toBe('8');
+    expect(played.wildAssignments[0]).toMatchObject({ asRank: '8' });
   });
 
   it('可用 PlayOptions.kind 强制指定牌型解释（如按炸弹打出）', () => {

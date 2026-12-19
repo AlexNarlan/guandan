@@ -277,8 +277,8 @@ export function collectHintPlays(
     if (lastPlay) {
       const winners = interpretations.filter((candidate) => canBeat(candidate, lastPlay));
       if (winners.length === 0) continue;
-      // 与引擎跟牌规则一致：取能压过的最弱解释
-      chosen = winners[winners.length - 1];
+      // 与引擎规则一致：向上取最大有效点数解释（禁止炸弹 / 同花顺降级为普通牌型）
+      chosen = winners[0];
     } else {
       // 与引擎领出规则一致：取最强解释
       chosen = interpretations[0];

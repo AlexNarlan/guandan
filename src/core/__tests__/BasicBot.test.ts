@@ -225,6 +225,15 @@ describe('BasicBot 跟牌（炸弹策略）', () => {
     }
   });
 
+  it('跟普通顺子时，不会把 ♠10♠J♠Q♠K♥2 这类同花顺牌组当普通顺子打出', () => {
+    // 打 2 时 ♥2 是逢人配；这 5 张最强解释是 10JQKA 同花顺，不能降级成普通顺子跟进
+    const decision = decideBasicBot(
+      context(['S10', 'SJ', 'SQ', 'SK', 'H2', 'C3'], '2', ['S3', 'H4', 'C5', 'D6', 'S7']),
+    );
+    // 既没有普通顺子候选，也没有能一次走完的炸弹 → 只能 Pass
+    expect(decision).toEqual({ type: 'pass' });
+  });
+
   it('上一手是炸弹但压不过时 Pass', () => {
     const decision = decideBasicBot(
       context(['S3', 'C3', 'D3', 'S4', 'C4', 'D4', 'H4', 'S5'], '2', ['SA', 'SA', 'CA', 'CA']),

@@ -409,16 +409,17 @@ describe('逢人配进阶场景', () => {
 });
 
 describe('逢人配多重解释：取牌型等级最高、同牌型下有效点数最大', () => {
-  it('♠10 ♠J ♠Q ♠K + ♥2：既可当 9-K，也可当 10-J-Q-K-A，取最大的 10JQKA 同花顺', () => {
+  it('♠10 ♠J ♠Q ♠K + ♥2：既可当 9-K，也可当 10-J-Q-K-A，只保留 10JQKA 同花顺炸弹解释', () => {
     const all = evaluateAll(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2');
-    // 同时枚举出同花顺与普通顺子的全部窗口解释
+    // 最强解释是同花顺炸弹：禁止降级为普通顺子，evaluateAll 只保留同花顺窗口
     const flushes = all.filter((h) => h.kind === 'straightFlush');
     const straights = all.filter((h) => h.kind === 'straight');
     expect(flushes.map((h) => h.value)).toEqual([14, 13]);
     expect(flushes.map((h) => h.mainRank)).toEqual(['A', 'K']);
-    expect(straights.map((h) => h.value)).toEqual([14, 13]);
+    expect(straights).toEqual([]);
+    expect(all.every((h) => h.bombTier === BOMB_TIER.STRAIGHT_FLUSH)).toBe(true);
 
-    // 同花顺（炸弹等级 3）高于普通顺子（非炸弹），且取点数最大的 10JQKA
+    // 同花顺炸弹等级 3，且取点数最大的 10JQKA
     const best = evaluate(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2')!;
     expect(best.kind).toBe('straightFlush');
     expect(best.bombTier).toBe(BOMB_TIER.STRAIGHT_FLUSH);
@@ -426,9 +427,9 @@ describe('逢人配多重解释：取牌型等级最高、同牌型下有效点�
     expect(best.mainRank).toBe('A');
     expect(best.wildAssignments[0]).toMatchObject({ asRank: 'A', asSuit: 'spades' });
 
-    // 指定牌型时同样取该牌型下的最强解释
+    // 该组牌永远只能是同花顺炸弹：指定同花顺取最强窗口，指定普通顺子被禁止（返回 null）
     expect(evaluateAs(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2', 'straightFlush')!.value).toBe(14);
-    expect(evaluateAs(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2', 'straight')!.value).toBe(14);
+    expect(evaluateAs(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2', 'straight')).toBeNull();
   });
 
   it('AA + KK + ♥配：既可当 AAA 带 KK，也可当 KKK 带 AA，取三张点数更大的 AAA 带 KK', () => {
@@ -465,18 +466,16 @@ describe('逢人配多重解释：取牌型等级最高、同牌型下有效点�
     expect(best.mainRank).toBe('6');
   });
 
-  it('同时能配出同花顺与普通顺子时，取同花顺（即便普通顺子点数更高也一样优先炸弹等级）', () => {
-    // ♠5 ♠6 ♠8 ♠9 + ♥2：同花顺 ♠5-9 与普通顺子 5-9 并存，同花顺等级更高
+  it('同时能配出同花顺与普通顺子时，只保留同花顺炸弹解释（禁止炸弹降级）', () => {
+    // ♠5 ♠6 ♠8 ♠9 + ♥2：同花顺 ♠5-9 与普通顺子 5-9 并存，只保留同花顺炸弹
     const specs = ['S5', 'S6', 'S8', 'S9', 'H2'];
     const all = evaluateAll(cards(...specs), '2');
-    expect(all.map((h) => [h.kind, h.value])).toEqual([
-      ['straightFlush', 9],
-      ['straight', 9],
-    ]);
+    expect(all.map((h) => [h.kind, h.value])).toEqual([['straightFlush', 9]]);
     const best = evaluate(cards(...specs), '2')!;
     expect(best.kind).toBe('straightFlush');
     expect(best.bombTier).toBe(BOMB_TIER.STRAIGHT_FLUSH);
     expect(best.wildAssignments[0]).toMatchObject({ asRank: '7', asSuit: 'spades' });
+    expect(evaluateAs(cards(...specs), '2', 'straight')).toBeNull();
   });
 
   it('两张逢人配：穷举所有窗口并取最大的 10JQKA 同花顺', () => {
@@ -870,21 +869,19 @@ describe('非法牌型拦截', () => {
 describe('多重解释与跟牌校验', () => {
   const level: Level = '5';
 
-  it('3 3 3 + 两张红桃 5：既是 5 张 3 炸弹，也是 333 带 55 的三带二', () => {
+  it('3 3 3 + 两张红桃 5：最强解释是 5 张 3 炸弹，禁止降级为 333 带 55 的三带二', () => {
     const specs = ['S3', 'C3', 'D3', 'H5', 'H5'];
     const all = evaluateAll(cards(...specs), level);
-    expect(all.map((h) => h.kind)).toEqual(['bomb', 'fullHouse']);
+    expect(all.map((h) => h.kind)).toEqual(['bomb']);
 
     const bomb = evaluate(cards(...specs), level)!;
     expect(bomb.kind).toBe('bomb');
     expect(bomb.bombTier).toBe(BOMB_TIER.FIVE);
     expect(bomb.value).toBe(3);
+    expect(bomb.wildAssignments.map((w) => w.asRank)).toEqual(['3', '3']);
 
-    const fullHouse = evaluateAs(cards(...specs), level, 'fullHouse')!;
-    expect(fullHouse.value).toBe(3);
-    expect(fullHouse.mainRank).toBe('3');
-    expect(fullHouse.wildAssignments.map((w) => w.asRank)).toEqual(['5', '5']);
-
+    // 构成炸弹后不再提供普通非炸弹解释
+    expect(evaluateAs(cards(...specs), level, 'fullHouse')).toBeNull();
     expect(evaluateAs(cards(...specs), level, 'triple')).toBeNull();
   });
 
@@ -902,17 +899,16 @@ describe('多重解释与跟牌校验', () => {
     expect(canCardsBeat(cards('S5', 'C5'), straight34567, level)).toBe(false); // 对子压不了顺子
   });
 
-  it('canCardsBeat 会考虑逢人配的全部解释', () => {
+  it('canCardsBeat：3 3 3 + 两张红桃 5 只能按 5 张 3 炸弹跟牌', () => {
     // 上一手：三带二 444 带 KK（点数 4）
     const previous = evaluate(cards('S4', 'C4', 'D4', 'SK', 'CK'), level)!;
     expect(previous.kind).toBe('fullHouse');
     expect(previous.value).toBe(4);
 
-    // 3 3 3 + 两张红桃 5：作为三带二 33355（点数 3）压不过，但作为 5 张 3 炸弹可以压
+    // 3 3 3 + 两张红桃 5：最强解释是 5 张 3 炸弹，禁止降级成三带二 33355
     const candidate = cards('S3', 'C3', 'D3', 'H5', 'H5');
     expect(canCardsBeat(candidate, previous, level)).toBe(true);
-    const asFullHouse = evaluateAs(candidate, level, 'fullHouse')!;
-    expect(canBeat(asFullHouse, previous)).toBe(false);
+    expect(evaluateAs(candidate, level, 'fullHouse')).toBeNull();
     const asBomb = evaluateAs(candidate, level, 'bomb')!;
     expect(canBeat(asBomb, previous)).toBe(true);
   });
@@ -936,21 +932,22 @@ describe('辅助 API', () => {
     expect(effectiveRankValue('bigJoker', '5')).toBe(BIG_JOKER_VALUE);
   });
 
-  it('evaluateAll 按牌力从强到弱排序', () => {
+  it('evaluateAll 按牌力从强到弱排序，且同花顺炸弹解释优先于普通顺子', () => {
     const all = evaluateAll(cards('S6', 'S7', 'S8', 'S9', 'H5'), '5');
     expect(all.map((h) => [h.kind, h.value])).toEqual([
       ['straightFlush', 10],
       ['straightFlush', 9],
-      ['straight', 10],
-      ['straight', 9],
     ]);
   });
 
-  it('evaluateAs 可按指定牌型取解释，不存在时返回 null', () => {
+  it('evaluateAs 可按指定牌型取解释，不存在 / 被禁止的降级解释返回 null', () => {
     expect(evaluateAs(cards('S7', 'C7'), '5', 'pair')!.value).toBe(7);
     expect(evaluateAs(cards('S7', 'C7'), '5', 'triple')).toBeNull();
     expect(evaluateAs(cards('S6', 'S7', 'S8', 'S9', 'H5'), '5', 'straightFlush')!.mainRank).toBe('10');
-    expect(evaluateAs(cards('S6', 'S7', 'S8', 'S9', 'H5'), '5', 'straight')!.mainRank).toBe('10');
+    // 同花顺不能被指定为普通顺子
+    expect(evaluateAs(cards('S6', 'S7', 'S8', 'S9', 'H5'), '5', 'straight')).toBeNull();
+    // 非同花的普通顺子仍可按顺子解释
+    expect(evaluateAs(cards('S6', 'H7', 'C8', 'D9', 'H5'), '5', 'straight')!.mainRank).toBe('10');
   });
 
   it('EvaluatedHand 保留原始牌引用与张数', () => {

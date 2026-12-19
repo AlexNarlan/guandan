@@ -7,6 +7,12 @@ import { SEATS, dealCards, mulberry32, partnerOf } from '../Deck';
 import type { Seat } from '../Deck';
 import { BasicBot } from '../BasicBot';
 import {
+  bombCandidates,
+  fullHouseCandidates,
+  profileHand,
+  straightCandidates,
+} from '../ai/candidates';
+import {
   chooseSmartPriorityCard,
   chooseSmartReturnCard,
   decomposeHand,
@@ -62,6 +68,36 @@ function makeObservation(params: {
     consecutivePasses: params.consecutivePasses ?? 0,
   };
 }
+
+describe('候选生成：普通牌型不输出最强解释为炸弹 / 同花顺的牌组', () => {
+  it('♠10♠J♠Q♠K♥2 只出现在同花顺炸弹候选，普通顺子候选为空', () => {
+    const hand = cards('S10', 'SJ', 'SQ', 'SK', 'H2');
+    const profile = profileHand(hand, '2');
+    expect(straightCandidates(profile)).toEqual([]);
+    const bombs = bombCandidates(profile);
+    expect(
+      bombs.some((bomb) => bomb.kind === 'straightFlush' && bomb.value === 14),
+    ).toBe(true);
+    for (const candidate of bombs) {
+      expect(evaluate(candidate.cards, '2')!.bombTier).toBeGreaterThan(BOMB_TIER.NONE);
+    }
+  });
+
+  it('三张 + 两张逢人配不生成三带二候选，只保留 5 张炸弹候选', () => {
+    const profile = profileHand(cards('S3', 'C3', 'D3', 'H5', 'H5'), '5');
+    const fullHouses = fullHouseCandidates(profile);
+    expect(
+      fullHouses.every((candidate) => evaluate(candidate.cards, '5')?.kind === 'fullHouse'),
+    ).toBe(true);
+    const bombs = bombCandidates(profile);
+    expect(
+      bombs.some(
+        (bomb) =>
+          bomb.kind === 'bomb' && bomb.value === 3 && bomb.bombTier === BOMB_TIER.FIVE,
+      ),
+    ).toBe(true);
+  });
+});
 
 describe('防作弊：AIPlayerObservation 严格只读且不含其他玩家手牌', () => {
   it('观测字段仅包含允许的公开信息，且被冻结不可修改', () => {

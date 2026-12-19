@@ -3,8 +3,8 @@
  *
  * 设计要点：
  * 1. 逢人配（红桃级牌）在判定时枚举所有合法解释，例如打 5 时的红桃 5 既可以当黑桃 10 补齐
- *    同花顺，也可以当 6 补齐连对 / 钢板 / 炸弹。evaluateAll() 返回全部解释（按牌力从强到弱排序），
- *    evaluate() 返回其中最强的一个；evaluateAs() 可指定牌型解释。
+ *    同花顺，也可以当 6 补齐连对 / 钢板 / 炸弹。evaluateAll() 返回合法解释（按牌力从强到弱排序；
+ *    若存在炸弹类解释则只保留炸弹类解释），evaluate() 返回其中最强的一个；evaluateAs() 可指定牌型解释。
  * 2. 逢人配永远不能当作大小王：因此 4 张王的天王炸必须由 2 小王 + 2 大王组成，百搭无法补齐；
  *    对子可以是两张相同的王，但百搭不能参与王的对子 / 三张。
  * 3. 牌型大小：
@@ -14,6 +14,11 @@
  *      级牌在连续牌型中按自然点数参与比较；
  *    - 炸弹：4 张炸 < 5 张炸 < 同花顺 < 6 张炸 < 7 张炸 < 8 张炸 < 天王炸，
  *      同级炸弹再比较点数（同花顺比较序列最大牌）。
+ * 4. 禁止炸弹降级：只要一组牌存在炸弹 / 同花顺 / 天王炸解释（bombTier > 0），
+ *    evaluateAll 只保留炸弹类解释，绝不允许再把同一组牌降级解释为普通非炸弹牌型
+ *    （例如 ♠10 ♠J ♠Q ♠K ♥2 永远只能是同花顺炸弹，不能作为普通顺子打出）。
+ * 5. 同牌型多种逢人配替换时永远向上取最大有效点数（evaluateAll 已按牌力从强到弱排序，
+ *    取第一个即最大解释）。
  */
 
 import {
@@ -476,7 +481,7 @@ function compareEvaluatedStrength(a: EvaluatedHand, b: EvaluatedHand): number {
  * - ♠10 ♠J ♠Q ♠K + ♥2(逢人配) → 既能当 9-K 也能当 10-A，取 10JQKA 同花顺；
  * - AA + KK + 逢人配 → 既能当 AAA 带 KK 也能当 KKK 带 AA，取 AAA 带 KK；
  * - 2 3 4 5 + 逢人配 → 既能当 A2345 也能当 23456，取 23456；
- * - 同花顺与普通顺子并存时取同花顺（炸弹等级更高）。
+ * - 同花顺与普通顺子并存时只保留同花顺炸弹解释（禁止炸弹降级）。
  * 无法组成任何合法牌型时返回空数组。
  */
 export function evaluateAll(cards: readonly Card[], level: Level): EvaluatedHand[] {
@@ -522,7 +527,11 @@ export function evaluateAll(cards: readonly Card[], level: Level): EvaluatedHand
   }
 
   results.sort(compareEvaluatedStrength);
-  return results;
+  // 禁止炸弹降级：只要存在炸弹 / 同花顺 / 天王炸解释，就剔除所有普通非炸弹解释
+  const hasBombInterpretation = results.some((hand) => hand.bombTier > BOMB_TIER.NONE);
+  return hasBombInterpretation
+    ? results.filter((hand) => hand.bombTier > BOMB_TIER.NONE)
+    : results;
 }
 
 /** 判定一组牌的最强合法牌型；非法牌型返回 null */
@@ -532,7 +541,8 @@ export function evaluate(cards: readonly Card[], level: Level): EvaluatedHand | 
 
 /**
  * 按指定牌型判定一组牌（同一组牌有多种解释时，返回该牌型下最强的一种）。
- * 例如打 5 时，3 3 3 + 红桃 5 + 红桃 5 既可以当 5 张 3 炸弹，也可以当 333 带 55 的三带二。
+ * 注意：若这组牌的最强合法解释是炸弹 / 同花顺（bombTier > 0），则普通非炸弹牌型解释
+ * 已被禁止（evaluateAll 会剔除），此处返回 null，防止同花顺被降级为普通顺子。
  */
 export function evaluateAs(
   cards: readonly Card[],
@@ -540,6 +550,35 @@ export function evaluateAs(
   kind: PatternKind,
 ): EvaluatedHand | null {
   return evaluateAll(cards, level).find((hand) => hand.kind === kind) ?? null;
+}
+
+/**
+ * 按“向上取最大、禁止炸弹降级”的核心规则，选出一组牌对桌面牌型唯一合法的解释：
+ * - 最强解释是炸弹 / 同花顺 / 天王炸时，永远按该炸弹解释打出（即使桌面是普通牌型）；
+ * - 领出取最强解释（同牌型多种逢人配替换始终取有效点数最大者）；
+ * - 跟牌只允许同牌型且能压过桌面的解释，并在其中取有效点数最大者；
+ * - 无法压过桌面 / 不属于任何合法牌型时返回 null。
+ */
+export function selectPlayInterpretation(
+  cards: readonly Card[],
+  level: Level,
+  previous: EvaluatedHand | null,
+): EvaluatedHand | null {
+  const all = evaluateAll(cards, level);
+  if (all.length === 0) return null;
+  const strongest = all[0];
+  if (strongest.bombTier > BOMB_TIER.NONE) {
+    if (previous && !canBeat(strongest, previous)) return null;
+    return strongest;
+  }
+  if (!previous) return strongest;
+  if (previous.bombTier > BOMB_TIER.NONE) return null;
+  const winners = all.filter(
+    (hand) => hand.bombTier === BOMB_TIER.NONE && canBeat(hand, previous),
+  );
+  if (winners.length === 0) return null;
+  // evaluateAll 已按牌力从强到弱排序：第一项即同牌型中有效点数最大的解释
+  return winners[0];
 }
 
 /**

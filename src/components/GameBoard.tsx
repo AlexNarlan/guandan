@@ -1,13 +1,15 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Card, EvaluatedHand, Level } from '../core/types';
 import type { Seat } from '../core/Deck';
-import { seatLabel, teamLabel, teamOf } from '../core/Deck';
+import { seatLabel, sortHand, teamLabel, teamOf } from '../core/Deck';
 import { describeHand, formatLevelStatus } from '../core/GameRound';
 import type { TeamLevels } from '../core/GameRound';
 import type { TributeExchange } from '../core/TributeManager';
 import { AI_DIFFICULTIES, AI_DIFFICULTY_LABELS } from '../core/ai/types';
 import type { AIDifficulty } from '../core/ai/types';
+import { decomposeHand, decomposeHandVariants } from '../core/ai/HandDecomposer';
+import type { HandDecomposition } from '../core/ai/HandDecomposer';
 import { CardComponent } from './CardComponent';
 import { CardCounter } from './CardCounter';
 
@@ -66,6 +68,16 @@ export interface GameBoardProps {
   playedCards: readonly Card[];
   /** 人类玩家当前手牌（供合规记牌器统计） */
   myHand: readonly Card[];
+  /** 监控模式（AI 明牌调试台）：纯前端观察层，不改动 AIPlayerObservation 与 AI 决策 */
+  monitorMode: boolean;
+  onToggleMonitorMode: () => void;
+  /** 监控 / 观战期间的暂停状态：冻结 AI 出牌定时器 */
+  paused: boolean;
+  onTogglePause: () => void;
+  /** 需要正面亮出的座位手牌（监控模式或人类出完牌后的自动观战）；null 表示不展示 */
+  revealedHands: Partial<Record<Seat, readonly Card[]>> | null;
+  /** 人类玩家已出完牌、本局尚未结束（自动观战态） */
+  spectating: boolean;
   /** 底部人类玩家手牌区（PlayerHand） */
   children: ReactNode;
 }
@@ -84,6 +96,110 @@ const SEAT_ARROWS: Record<Seat, string> = { north: '▼', east: '◀', south: '�
 const FELT_SEATS: readonly Seat[] = ['north', 'east', 'west'];
 const POSITION_LABELS = ['头游', '二游', '三游', '末游'];
 
+/** 明牌查看视角：按大小 / 手数最少（HandDecomposer 最优拆牌）/ 炸弹优先 */
+type MonitorViewMode = 'size' | 'minimal' | 'bomb';
+const MONITOR_VIEW_MODES: readonly MonitorViewMode[] = ['size', 'minimal', 'bomb'];
+const MONITOR_VIEW_LABELS: Record<MonitorViewMode, string> = {
+  size: '按大小',
+  minimal: '手数最少',
+  bomb: '炸弹优先',
+};
+
+interface MonitorGroup {
+  readonly key: string;
+  readonly label: string | null;
+  readonly cards: readonly Card[];
+}
+
+/** 依据查看视角构建牌组（仅用于 UI 明牌展示，不参与任何 AI 决策） */
+function buildMonitorGroups(
+  cards: readonly Card[],
+  level: Level,
+  mode: MonitorViewMode,
+): MonitorGroup[] {
+  if (cards.length === 0) return [];
+  const flat = (): MonitorGroup[] => {
+    const sorted = sortHand(cards, level);
+    return [
+      {
+        key: `size:${sorted.map((card) => card.id).join(',')}`,
+        label: null,
+        cards: sorted,
+      },
+    ];
+  };
+  if (mode === 'size') return flat();
+
+  let plan: HandDecomposition | null = null;
+  if (mode === 'minimal') {
+    plan = decomposeHand(cards, level);
+  } else {
+    const variants = decomposeHandVariants(cards, level, 5);
+    plan =
+      variants.find((variant) => variant.label.includes('炸弹')) ??
+      variants[0] ??
+      decomposeHand(cards, level);
+  }
+  if (!plan || plan.groups.length === 0) return flat();
+  return plan.groups.map((group, index) => ({
+    key: `${mode}:${index}:${group.cards.map((card) => card.id).join(',')}`,
+    label: group.label,
+    cards: group.cards,
+  }));
+}
+
+interface SeatRevealProps {
+  seat: Seat;
+  cards: readonly Card[];
+  level: Level;
+  viewMode: MonitorViewMode;
+  onCycleView: () => void;
+}
+
+/** 座位明牌展示：紧凑迷你牌面 + 可切换的 HandDecomposer 理牌视角 */
+function SeatReveal({ seat, cards, level, viewMode, onCycleView }: SeatRevealProps) {
+  const groups = useMemo(
+    () => buildMonitorGroups(cards, level, viewMode),
+    [cards, level, viewMode],
+  );
+  if (cards.length === 0) return null;
+  return (
+    <div className="seat__monitor" aria-label={`${seatLabel(seat)}家明牌`}>
+      <div className="seat__monitor-head">
+        <span className="seat__monitor-tag">明牌 · {cards.length} 张</span>
+        <button
+          type="button"
+          className="seat__monitor-sort"
+          onClick={onCycleView}
+          title="切换该玩家手牌查看视角（按大小 / 手数最少 / 炸弹优先）；仅前端观察，不改变 AI 决策"
+        >
+          理牌 · {MONITOR_VIEW_LABELS[viewMode]}
+        </button>
+      </div>
+      <div className="seat__monitor-groups">
+        {groups.map((group) => (
+          <div className="seat__monitor-group" key={group.key}>
+            <div className="seat__monitor-cards">
+              {group.cards.map((card) => (
+                <CardComponent
+                  key={card.id}
+                  card={card}
+                  level={level}
+                  size="sm"
+                  className="card--mini"
+                />
+              ))}
+            </div>
+            {group.label ? (
+              <span className="seat__monitor-group-label">{group.label}</span>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 interface SeatPanelProps {
   seat: Seat;
   level: Level;
@@ -91,11 +207,25 @@ interface SeatPanelProps {
   activity: SeatAction;
   handCount: number;
   finishedPosition: number | null;
+  revealedCards?: readonly Card[];
+  viewMode: MonitorViewMode;
+  onCycleView: () => void;
 }
 
-function SeatPanel({ seat, level, active, activity, handCount, finishedPosition }: SeatPanelProps) {
+function SeatPanel({
+  seat,
+  level,
+  active,
+  activity,
+  handCount,
+  finishedPosition,
+  revealedCards,
+  viewMode,
+  onCycleView,
+}: SeatPanelProps) {
   const isHuman = seat === 'south';
   const isThinking = active && activity.kind === 'idle' && !isHuman;
+  const hasReveal = revealedCards !== undefined && revealedCards.length > 0;
   return (
     <div
       className={[
@@ -103,6 +233,7 @@ function SeatPanel({ seat, level, active, activity, handCount, finishedPosition 
         `seat--${seat}`,
         active ? 'seat--active' : '',
         finishedPosition !== null ? 'seat--finished' : '',
+        hasReveal ? 'seat--revealed' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -138,6 +269,15 @@ function SeatPanel({ seat, level, active, activity, handCount, finishedPosition 
           {SEAT_ARROWS[seat]}
         </span>
       ) : null}
+      {hasReveal && revealedCards ? (
+        <SeatReveal
+          seat={seat}
+          cards={revealedCards}
+          level={level}
+          viewMode={viewMode}
+          onCycleView={onCycleView}
+        />
+      ) : null}
     </div>
   );
 }
@@ -170,10 +310,28 @@ export function GameBoard({
   tributePanel,
   playedCards,
   myHand,
+  monitorMode,
+  onToggleMonitorMode,
+  paused,
+  onTogglePause,
+  revealedHands,
+  spectating,
   children,
 }: GameBoardProps) {
   const levelStatus = formatLevelStatus(teamLevels, level);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [seatViews, setSeatViews] = useState<Record<Seat, MonitorViewMode>>({
+    north: 'size',
+    east: 'size',
+    south: 'size',
+    west: 'size',
+  });
+  const cycleSeatView = (seat: Seat): void => {
+    setSeatViews((prev) => {
+      const nextIndex = (MONITOR_VIEW_MODES.indexOf(prev[seat]) + 1) % MONITOR_VIEW_MODES.length;
+      return { ...prev, [seat]: MONITOR_VIEW_MODES[nextIndex] };
+    });
+  };
   return (
     <div className="table-wrap">
       <button
@@ -254,6 +412,18 @@ export function GameBoard({
               {smartSelect ? '✓ 开启' : '✕ 关闭'}
             </button>
           </div>
+          <div className="settings-row">
+            <span className="settings-row__label">监控模式（AI 明牌）</span>
+            <button
+              type="button"
+              className={`settings-toggle${monitorMode ? ' is-on' : ''}`}
+              onClick={onToggleMonitorMode}
+              aria-pressed={monitorMode}
+              title="监控模式：明牌展示三位 AI 的完整手牌，可逐家切换理牌视角并暂停 AI 出牌；仅前端观察层，绝不改动 AI 观测与决策"
+            >
+              {monitorMode ? '✓ 开启' : '✕ 关闭'}
+            </button>
+          </div>
           <button
             type="button"
             className="settings-restart"
@@ -271,17 +441,25 @@ export function GameBoard({
       <CardCounter level={level} playedCards={playedCards} myHand={myHand} />
 
       <div className="table-felt">
-        {FELT_SEATS.map((seat) => (
-          <SeatPanel
-            key={seat}
-            seat={seat}
-            level={level}
-            active={currentTurn === seat}
-            activity={activities[seat]}
-            handCount={handCounts[seat]}
-            finishedPosition={finishedOrder.indexOf(seat) === -1 ? null : finishedOrder.indexOf(seat)}
-          />
-        ))}
+        {FELT_SEATS.map((seat) => {
+          const cards = revealedHands?.[seat];
+          return (
+            <SeatPanel
+              key={seat}
+              seat={seat}
+              level={level}
+              active={currentTurn === seat}
+              activity={activities[seat]}
+              handCount={handCounts[seat]}
+              finishedPosition={
+                finishedOrder.indexOf(seat) === -1 ? null : finishedOrder.indexOf(seat)
+              }
+              revealedCards={cards && cards.length > 0 ? cards : undefined}
+              viewMode={seatViews[seat]}
+              onCycleView={() => cycleSeatView(seat)}
+            />
+          );
+        })}
 
         <div className="table-center">
           <div className="table-center__levels" title={levelStatus} aria-label={levelStatus}>
@@ -294,6 +472,22 @@ export function GameBoard({
           </div>
 
           <div className="table-center__stage">
+          {!tributePanel && !showcase && (monitorMode || spectating) ? (
+            <div className="table-center__controls" role="group" aria-label="监控 / 观战控制">
+              <span className={`chip ${spectating ? 'chip--spectate' : 'chip--monitor'}`}>
+                {spectating ? '观战中 · 已亮出余牌' : '监控模式 · AI 明牌'}
+              </span>
+              <button
+                type="button"
+                className={`btn btn--compact table-center__pause${paused ? ' is-paused' : ''}`}
+                onClick={onTogglePause}
+                aria-pressed={paused}
+                title={paused ? '继续 AI 出牌' : '暂停 AI 出牌定时器，便于查看四家手牌与理牌方案'}
+              >
+                {paused ? '▶ 继续' : '⏸ 暂停'}
+              </button>
+            </div>
+          ) : null}
           {tributePanel ? (
             tributePanel
           ) : showcase ? (

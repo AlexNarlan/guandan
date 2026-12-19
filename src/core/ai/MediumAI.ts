@@ -164,8 +164,14 @@ function structureBreakPenalty(
   for (const group of decomposition.groups) {
     const overlap = group.cards.filter((card) => ids.has(card.id)).length;
     if (overlap === 0) continue;
-    // 候选恰好就是该完整牌组，不算破坏
-    if (overlap === group.cards.length && candidate.cards.length === group.cards.length) continue;
+    // 只有候选与该牌组牌张完全一致【且牌型解释也一致】时才视为完整打出、不算破坏
+    if (
+      overlap === group.cards.length &&
+      candidate.cards.length === group.cards.length &&
+      candidate.kind === group.kind
+    ) {
+      continue;
+    }
     if (group.isBomb) breaksBomb = true;
     else if (
       group.kind === 'straight' ||
@@ -188,11 +194,12 @@ function findWholeHandFinish(observation: AIPlayerObservation): PlayCandidate | 
   const lastPlay = observation.lastPlay;
   const interpretations = evaluateAll(hand, observation.level);
   if (interpretations.length === 0) return null;
-  let chosen: EvaluatedHand | null = null;
+  let chosen: EvaluatedHand;
   if (lastPlay) {
     const winners = interpretations.filter((candidate) => canBeat(candidate, lastPlay));
     if (winners.length === 0) return null;
-    chosen = winners[winners.length - 1];
+    // 向上取最大有效点数解释（evaluateAll 已按牌力从强到弱排序）
+    chosen = winners[0];
   } else {
     chosen = interpretations[0];
   }

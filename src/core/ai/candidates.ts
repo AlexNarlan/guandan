@@ -206,10 +206,25 @@ export function fullHouseCandidates(profile: HandProfile): PlayCandidate[] {
     for (const pair of pairs) {
       if (triple.mainRank === pair.mainRank) continue;
       if (triple.wildsUsed + pair.wildsUsed > maxWilds) continue;
+      // 对子由两张逢人配构成时，三张 + 两张逢人配会被最强解释为 5 张同点数炸弹，
+      // 禁止降级为三带二：该组合交由 bombCandidates 处理。
+      if (pair.wildsUsed === 2) continue;
       result.push(mergePairIntoFullHouse(triple, pair, profile));
     }
   }
   return result;
+}
+
+/**
+ * 普通顺子候选不得输出“本身构成同花顺”的牌组：
+ * 若窗口内取到的自然牌全部同一花色（或自然牌 ≤ 1 张，其余由逢人配补齐），
+ * 该组牌的最强解释必然是同花顺炸弹，必须交由 bombCandidates 处理，禁止降级为普通顺子。
+ */
+function formsStraightFlush(picked: readonly Card[]): boolean {
+  if (picked.length <= 1) return true;
+  const suit = picked[0].suit;
+  if (suit === null) return false;
+  return picked.every((card) => card.suit === suit);
 }
 
 export function straightCandidates(profile: HandProfile): PlayCandidate[] {
@@ -223,7 +238,7 @@ export function straightCandidates(profile: HandProfile): PlayCandidate[] {
       if (group && group.length > 0) picked.push(group[0]);
       else missing += 1;
     }
-    if (missing <= w) {
+    if (missing <= w && !formsStraightFlush(picked)) {
       result.push(
         makeCandidate(
           [...picked, ...profile.wilds.slice(0, missing)],

@@ -26,7 +26,11 @@ interface BreakInfo {
 }
 
 /** 分析一手候选牌会拆散当前拆牌方案里的哪些牌组 */
-function analyzeBreak(cards: readonly Card[], decomposition: HandDecomposition): BreakInfo {
+function analyzeBreak(
+  cards: readonly Card[],
+  kind: PatternKind,
+  decomposition: HandDecomposition,
+): BreakInfo {
   const ids = new Set(cards.map((card) => card.id));
   let penalty = 0;
   let hardBreak = false;
@@ -36,8 +40,14 @@ function analyzeBreak(cards: readonly Card[], decomposition: HandDecomposition):
       if (ids.has(card.id)) overlap += 1;
     }
     if (overlap === 0) continue;
-    // 恰好打出完整牌组：不算破坏
-    if (overlap === group.cards.length && cards.length === group.cards.length) continue;
+    // 只有打出的牌张与牌型解释都与该牌组完全一致时才算完整打出、不惩罚
+    if (
+      overlap === group.cards.length &&
+      cards.length === group.cards.length &&
+      kind === group.kind
+    ) {
+      continue;
+    }
     const isBombGroup =
       group.isBomb || group.kind === 'straightFlush' || group.kind === 'jokerBomb';
     if (isBombGroup) {
@@ -179,7 +189,7 @@ export function findSmartHintPlays(
   if (raw.length === 0) return [];
 
   const scored: SmartHintPlay[] = raw.map((play) => {
-    const info = analyzeBreak(play.cards, plan);
+    const info = analyzeBreak(play.cards, play.hand.kind, plan);
     return { ...play, penalty: info.penalty, hardBreak: info.hardBreak };
   });
 

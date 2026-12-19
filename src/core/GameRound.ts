@@ -12,14 +12,16 @@
  * - 续局第一手领出人判定（明牌 / 抗贡 / 单贡 / 双贡）与贡牌选择
  */
 
-import { NORMAL_RANKS } from './types';
+import { BOMB_TIER, NORMAL_RANKS } from './types';
 import type { Card, EvaluatedHand, Level, PatternKind, Rank } from './types';
 import {
   canBeat,
   effectiveRankValue,
+  evaluate,
   evaluateAll,
   evaluateAs,
   isWildCard,
+  selectPlayInterpretation,
 } from './CardEvaluator';
 import {
   SEATS,
@@ -58,7 +60,10 @@ export class IllegalMoveError extends Error {
 }
 
 export interface PlayOptions {
-  /** 指定这手牌的牌型解释（缺省时领出取最强解释、跟牌取能压过的最弱解释） */
+  /**
+   * 指定这手牌的牌型解释；缺省时统一按“向上取最大”规则选择最强 / 最大有效点数解释。
+   * 禁止把构成炸弹 / 同花顺的牌组强制降级为普通非炸弹牌型。
+   */
   readonly kind?: PatternKind;
 }
 
@@ -381,6 +386,14 @@ export class GameRound {
     if (options?.kind) {
       const forced = evaluateAs(picked, this.level, options.kind);
       if (!forced) {
+        const strongest = evaluate(picked, this.level);
+        if (strongest && strongest.bombTier > BOMB_TIER.NONE) {
+          return {
+            ok: false,
+            reason: 'invalidPattern',
+            message: '这组牌构成炸弹 / 同花顺，不能降级为普通牌型',
+          };
+        }
         return { ok: false, reason: 'invalidPattern', message: `这手牌不能解释为 ${options.kind}` };
       }
       if (lastPlay && !canBeat(forced, lastPlay)) {
@@ -389,18 +402,16 @@ export class GameRound {
       return { ok: true, hand: forced };
     }
 
-    const interpretations = evaluateAll(picked, this.level);
-    if (interpretations.length === 0) {
-      return { ok: false, reason: 'invalidPattern', message: '这手牌不属于任何合法牌型' };
-    }
-    // 领出：取最强解释（如逢人配尽量组成更大的牌型）
-    if (!lastPlay) return { ok: true, hand: interpretations[0] };
-    // 跟牌：取能压过桌面牌的最弱解释（避免不必要地把三带二当成炸弹打出）
-    const winners = interpretations.filter((hand) => canBeat(hand, lastPlay));
-    if (winners.length === 0) {
+    // 无论领出还是跟牌：一律向上取最大解释；构成炸弹 / 同花顺时禁止降级为普通牌型
+    const resolved = selectPlayInterpretation(picked, this.level, lastPlay);
+    if (!resolved) {
+      const interpretations = evaluateAll(picked, this.level);
+      if (interpretations.length === 0) {
+        return { ok: false, reason: 'invalidPattern', message: '这手牌不属于任何合法牌型' };
+      }
       return { ok: false, reason: 'cannotBeat', message: '这手牌大不过桌面上的牌' };
     }
-    return { ok: true, hand: winners[winners.length - 1] };
+    return { ok: true, hand: resolved };
   }
 
   /** 校验出牌是否合法（不修改状态） */
