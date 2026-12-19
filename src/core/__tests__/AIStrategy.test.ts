@@ -20,6 +20,8 @@ import {
 import {
   GuanDanAI,
   buildAIPlayerObservation,
+  buildExpertOptions,
+  buildMediumOptions,
   computeUnknownPool,
   decideExpertAI,
   decideMediumAI,
@@ -252,7 +254,7 @@ describe('中级 AI：2v2 队友配合与留炸意识', () => {
     }
   });
 
-  it('对手（下家）剩余 ≤5 张时果断顶大牌卡死，不放小牌', () => {
+  it('对手（下家）剩余 ≤5 张时完整运行浅层 PIMC：顶牌与 Pass 同池竞争，不再硬编码顶牌规则', () => {
     const observation = makeObservation({
       hand: cards('SK', 'SA', 'S3', 'S4'),
       level: '5',
@@ -260,11 +262,22 @@ describe('中级 AI：2v2 队友配合与留炸意识', () => {
       lastMoveBy: 'east',
       handCounts: { north: 12, east: 2, south: 4, west: 12 },
     });
+    const options = buildMediumOptions(observation);
+    const keys = options.map((option) =>
+      option.candidate ? `${option.candidate.kind}:${option.candidate.value}` : 'pass',
+    );
+    expect(keys).toContain('single:14');
+    expect(keys).toContain('single:13');
+    expect(keys).toContain('pass');
+    expect(options.length).toBeLessThanOrEqual(3);
     const decision = decideMediumAI(observation);
-    expect(decision.type).toBe('play');
     if (decision.type === 'play') {
       expect(decision.cards).toHaveLength(1);
-      expect(decision.cards[0].rank).toBe('A');
+      const hand = evaluate(decision.cards, '5')!;
+      expect(hand.kind).toBe('single');
+      expect(hand.value).toBeGreaterThanOrEqual(13);
+    } else {
+      expect(observation.lastPlay).not.toBeNull();
     }
   });
 
@@ -278,37 +291,53 @@ describe('中级 AI：2v2 队友配合与留炸意识', () => {
     expect(decideMediumAI(observation)).toEqual({ type: 'pass' });
   });
 
-  it('对手快跑（≤6 张）时果断动用炸弹卡死', () => {
+  it('对手快跑（≤6 张）时炸弹进入浅层 PIMC 候选池，由胜率推演决定是否卡死', () => {
     const observation = makeObservation({
       hand: cards('S3', 'C3', 'D3', 'H3', 'S7', 'S9'),
       lastPlay: lastPlayOf(['SA', 'CA'], '2'),
       lastMoveBy: 'east',
       handCounts: { north: 12, east: 4, south: 6, west: 16 },
     });
+    const options = buildMediumOptions(observation);
+    expect(
+      options.some(
+        (option) => option.candidate !== null && option.candidate.bombTier === BOMB_TIER.FOUR,
+      ),
+    ).toBe(true);
+    expect(options.some((option) => option.decision.type === 'pass')).toBe(true);
     const decision = decideMediumAI(observation);
-    expect(decision.type).toBe('play');
     if (decision.type === 'play') {
       const hand = evaluate(decision.cards, '2')!;
       expect(hand.bombTier).toBe(BOMB_TIER.FOUR);
       expect(hand.value).toBe(3);
+    } else {
+      expect(observation.lastPlay).not.toBeNull();
     }
   });
 
-  it('自己两手内可走完冲刺时才用炸弹', () => {
+  it('自己两手内可走完冲刺时：炸弹进入浅层 PIMC 候选池，由胜率推演权衡冲刺与留炸', () => {
     const observation = makeObservation({
       hand: cards('S3', 'C3', 'D3', 'H3', 'S7'),
       lastPlay: lastPlayOf(['SA', 'CA'], '2'),
       lastMoveBy: 'east',
       handCounts: { north: 12, east: 16, south: 5, west: 16 },
     });
+    const options = buildMediumOptions(observation);
+    expect(
+      options.some(
+        (option) => option.candidate !== null && option.candidate.bombTier === BOMB_TIER.FOUR,
+      ),
+    ).toBe(true);
+    expect(options.some((option) => option.decision.type === 'pass')).toBe(true);
     const decision = decideMediumAI(observation);
-    expect(decision.type).toBe('play');
     if (decision.type === 'play') {
       expect(evaluate(decision.cards, '2')!.bombTier).toBe(BOMB_TIER.FOUR);
+    } else {
+      expect(observation.lastPlay).not.toBeNull();
     }
   });
 
-  it('领出时优先清理孤立小单 / 小对，保留控制牌与炸弹', () => {
+  it('领出时优先清理低价值孤立小单 / 小对，保留控制牌与炸弹', () => {
     const observation = makeObservation({
       hand: cards('S3', 'S7', 'C7', 'SK', 'SA'),
       lastPlay: null,
@@ -318,8 +347,12 @@ describe('中级 AI：2v2 队友配合与留炸意识', () => {
     const decision = decideMediumAI(observation);
     expect(decision.type).toBe('play');
     if (decision.type === 'play') {
-      expect(decision.cards).toHaveLength(1);
-      expect(decision.cards[0].rank).toBe('3');
+      // 浅层 PIMC 会在低价值小单 3 与小对 7 之间按推演胜率选择，但不会先甩 K / A 控制牌
+      const ranks = decision.cards.map((card) => card.rank);
+      expect(ranks.length).toBeGreaterThanOrEqual(1);
+      expect(ranks.length).toBeLessThanOrEqual(2);
+      expect(ranks.every((rank) => rank === '3' || rank === '7')).toBe(true);
+      expect(evaluate(decision.cards, '2')!.bombTier).toBe(BOMB_TIER.NONE);
     }
   });
 
@@ -515,7 +548,7 @@ describe('高级 AI：记牌器倒推 + 轻量蒙特卡洛 PIMC', () => {
     expect(decideExpertAI(observation, { rng: mulberry32(1) })).toEqual({ type: 'pass' });
   });
 
-  it('高级 AI 遇对手报单 / 少牌时同样顶大牌卡死', () => {
+  it('高级 AI 遇对手报单 / 少牌时仍运行深层 PIMC（不再退回中级短路）', () => {
     const observation = makeObservation({
       hand: cards('SK', 'SA', 'S3', 'S4'),
       level: '5',
@@ -523,12 +556,21 @@ describe('高级 AI：记牌器倒推 + 轻量蒙特卡洛 PIMC', () => {
       lastMoveBy: 'east',
       handCounts: { north: 12, east: 2, south: 4, west: 12 },
     });
+    const options = buildExpertOptions(observation);
+    const keys = options.map((option) =>
+      option.candidate ? `${option.candidate.kind}:${option.candidate.value}` : 'pass',
+    );
+    expect(keys).toContain('single:14');
+    expect(keys).toContain('single:13');
+    expect(keys).toContain('pass');
+    expect(options.length).toBeLessThanOrEqual(6);
     const decision = decideExpertAI(observation, { rng: mulberry32(555) });
-    expect(decision.type).toBe('play');
     if (decision.type === 'play') {
       const hand = evaluate(decision.cards, '5')!;
       if (hand.kind === 'single') expect(hand.value).toBeGreaterThanOrEqual(13);
       else expect(hand.bombTier).toBeGreaterThan(BOMB_TIER.NONE);
+    } else {
+      expect(observation.lastPlay).not.toBeNull();
     }
   });
 
@@ -561,7 +603,7 @@ describe('高级 AI：记牌器倒推 + 轻量蒙特卡洛 PIMC', () => {
     });
     const elapsed = performance.now() - start;
     console.log(
-      `【高级 AI 残局单步 · 默认 48 采样世界】耗时 ${elapsed.toFixed(1)}ms（预算 120ms / 硬上限 250ms）`,
+      `【高级 AI 残局单步 · 默认 60 采样世界】耗时 ${elapsed.toFixed(1)}ms（预算 120ms / 硬上限 250ms）`,
     );
     expect(elapsed).toBeLessThan(250);
 
