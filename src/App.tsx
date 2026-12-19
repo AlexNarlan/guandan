@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import './App.css';
-import { canBeat, evaluateAll, naturalValue } from './core/CardEvaluator';
+import { canBeat, evaluate, evaluateAll, evaluateAs, isWildCard, naturalValue } from './core/CardEvaluator';
 import { dealCards, formatCard, seatLabel, teamLabel, teamOf } from './core/Deck';
 import type { Seat } from './core/Deck';
 import {
@@ -11,7 +11,8 @@ import {
 } from './core/GameRound';
 import type { RoundResult, TeamLevels } from './core/GameRound';
 import { playedCardsFromEvents } from './core/CardCounter';
-import { decompositionToGroups } from './core/PatternSorter';
+import { decompositionToGroups, groupCardsKey } from './core/PatternSorter';
+import type { HandGroup } from './core/PatternSorter';
 import { findSmartHintPlays, smartHintLabel } from './core/SmartHint';
 import { smartSelectForCard } from './core/SmartSelect';
 import {
@@ -21,15 +22,15 @@ import {
 } from './core/TributeFlow';
 import type { TributeFlowState } from './core/TributeFlow';
 import { decomposeHandVariants } from './core/ai/HandDecomposer';
-import type { HandDecomposition } from './core/ai/HandDecomposer';
-import { GuanDanAI, chooseSmartReturnCard } from './core/ai';
+import type { DecomposedGroup, HandDecomposition } from './core/ai/HandDecomposer';
+import { GuanDanAI, chooseSmartPriorityCard, chooseSmartReturnCard } from './core/ai';
 import type { AIDifficulty } from './core/ai';
 import { GameBoard } from './components/GameBoard';
 import type { SeatAction, TributeShowcaseData } from './components/GameBoard';
 import { PlayerHand } from './components/PlayerHand';
 import { TributeDialog } from './components/TributeDialog';
 import { BOMB_TIER } from './core/types';
-import type { Card, EvaluatedHand, Level } from './core/types';
+import type { Card, EvaluatedHand, Level, PatternKind } from './core/types';
 import { isMuted, playSound, toggleMuted } from './utils/sound';
 
 /** 理牌模式：按大小排序 / 智能理牌（推荐方案 1..N 循环切换） */
@@ -145,6 +146,26 @@ function sortHandByNatural(cards: readonly Card[]): Card[] {
   });
 }
 
+/**
+ * 把已锁定的界面分组还原为拆牌分组（供智能选牌 / 智能提示保护锁定牌组）。
+ * 锁定牌组来自当前拆牌方案，按原牌型解释还原；极端情况下无法解释时返回 null。
+ */
+function lockedGroupToDecomposed(group: HandGroup, level: Level): DecomposedGroup | null {
+  const kind = group.kind as PatternKind;
+  const hand = evaluateAs(group.cards, level, kind) ?? evaluate(group.cards, level);
+  if (!hand) return null;
+  return {
+    cards: [...group.cards],
+    hand,
+    kind: hand.kind,
+    label: group.label,
+    value: hand.value,
+    isBomb: hand.bombTier > BOMB_TIER.NONE,
+    bombTier: hand.bombTier,
+    wildsUsed: group.cards.filter((card) => isWildCard(card, level)).length,
+  };
+}
+
 interface HintInfo {
   readonly hint: string;
   readonly tone: 'info' | 'ok' | 'warn';
@@ -195,6 +216,8 @@ export default function App() {
   }
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set<string>());
+  /** 智能理牌分组视图中被锁定的牌组：切换方案时保持原封不动，仅对剩余手牌重新理牌 */
+  const [lockedGroups, setLockedGroups] = useState<readonly HandGroup[]>([]);
   const [sortMode, setSortMode] = useState<SortMode>('plan');
   const [planIndex, setPlanIndex] = useState(0);
   const [planCount, setPlanCount] = useState(3);
@@ -269,28 +292,102 @@ export default function App() {
   /** 进贡 / 还贡展示期间锁定操作，展示结束后才正式进入首轮出牌 */
   const humanTurn =
     round !== null && !round.isFinished && round.currentTurn === HUMAN_SEAT && ceremony === null;
-  const lastPlay = round?.lastValidMove ?? null;
-  const hand = round ? round.handOf(HUMAN_SEAT) : [];
-  /** 已打出的明牌：既供合规记牌器统计，也供“残局动态推荐”理牌策略使用（绝不读暗牌） */
-  const playedCards = round ? playedCardsFromEvents(round.events) : [];
 
   /**
-   * 智能理牌：生成最多 planCount 套互不相同的推荐方案（附策略名称标签），
-   * 按方案序号循环切换；残局动态推荐只读取已打出明牌 + 自己手牌。
+   * 人类还贡选牌 / 双贡优先挑牌阶段：新一局手牌已发好但进还贡尚未结算。
+   * 此时底部手牌区直接展示新牌局手牌，并联动【智能理牌 / 策略切换 / 锁定】工具条。
    */
-  const plans = decomposeHandVariants(hand, level, planCount, { playedCards });
+  const tributePending = flow !== null && (flow.stage === 'return' || flow.stage === 'priority');
+  const displayLevel: Level = tributePending && flow ? flow.level : level;
+  const hand: readonly Card[] =
+    tributePending && flow
+      ? flow.context.hands[HUMAN_SEAT]
+      : round
+        ? round.handOf(HUMAN_SEAT)
+        : [];
+  const lastPlay = round?.lastValidMove ?? null;
+  /** 已打出的明牌：既供合规记牌器统计，也供“残局动态推荐”理牌策略使用（绝不读暗牌） */
+  const playedCards = round ? playedCardsFromEvents(round.events) : [];
+  /** 还贡 / 挑牌阶段新一局尚未开打，没有已出明牌 */
+  const strategyPlayedCards = tributePending ? [] : playedCards;
+
+  // 已锁定牌组：只保留仍完整存在于当前手牌中的组（打出 / 新一局后自动清理）
+  const handIds = new Set(hand.map((card) => card.id));
+  const activeLockedGroups = lockedGroups.filter(
+    (group) =>
+      group.cards.length > 0 && group.cards.every((card) => handIds.has(card.id)),
+  );
+  const lockedCardIds = new Set(
+    activeLockedGroups.flatMap((group) => group.cards.map((card) => card.id)),
+  );
+  const remainingHand = hand.filter((card) => !lockedCardIds.has(card.id));
+
+  /**
+   * 智能理牌：只对【剩余未锁定的手牌】生成最多 planCount 套互不相同的推荐方案，
+   * 已锁定的牌组固定排在左侧、切换方案时原封不动；
+   * 残局动态推荐只读取已打出明牌 + 自己手牌（绝不读暗牌）。
+   */
+  const plans = decomposeHandVariants(remainingHand, displayLevel, planCount, {
+    playedCards: strategyPlayedCards,
+  });
   const safePlanIndex = plans.length > 0 ? Math.min(planIndex, plans.length - 1) : 0;
   const activePlan: HandDecomposition | null =
     sortMode === 'plan' ? plans[safePlanIndex] ?? null : null;
-  const planGroups = activePlan ? decompositionToGroups(activePlan, level) : undefined;
+  const unlockedGroups = activePlan ? decompositionToGroups(activePlan, displayLevel) : [];
+  const planGroups: HandGroup[] | undefined =
+    sortMode === 'plan' ? [...activeLockedGroups, ...unlockedGroups] : undefined;
+  const lockedGroupKeys = new Set(
+    activeLockedGroups.map((group) => groupCardsKey(group.cards)),
+  );
   const displayedHand = planGroups
     ? planGroups.flatMap((group) => group.cards)
     : sortHandByNatural(hand);
 
+  /**
+   * 合并锁定牌组与剩余手牌拆牌方案后的完整方案，
+   * 供智能选牌 / 智能提示识别“不得拆散”的高价值组合（含已锁定牌组）。
+   */
+  const mergedPlan: HandDecomposition | null = activePlan
+    ? (() => {
+        const lockedDecomposed = activeLockedGroups
+          .map((group) => lockedGroupToDecomposed(group, displayLevel))
+          .filter((group): group is DecomposedGroup => group !== null);
+        const groups = [...lockedDecomposed, ...activePlan.groups];
+        const bombValue = groups.reduce(
+          (sum, group) => (group.isBomb ? sum + group.bombTier * 100 + group.value : sum),
+          0,
+        );
+        return {
+          ...activePlan,
+          groups,
+          handCount: activePlan.handCount + lockedDecomposed.length,
+          bombValue,
+        };
+      })()
+    : null;
+
   const selectedCards = hand.filter((card) => selected.has(card.id));
-  const hintInfo = computeHint(selectedCards, level, lastPlay, humanTurn);
-  const hintText = hintNote ?? hintInfo.hint;
-  const hintTone: 'info' | 'ok' | 'warn' = hintNote ? 'ok' : hintInfo.tone;
+  const hintInfo = computeHint(selectedCards, displayLevel, lastPlay, humanTurn);
+  const tributeSelectedCard =
+    flow && flow.selectedId
+      ? flow.options.find((card) => card.id === flow.selectedId) ?? null
+      : null;
+  const tributeHintText =
+    flow && flow.stage === 'priority'
+      ? `双贡优先挑选：点击桌面中央的一张还牌 · 已选：${
+          tributeSelectedCard ? formatCard(tributeSelectedCard) : '未选择'
+        }`
+      : `还贡选牌：在下方高亮手牌中点选 ≤10 非逢人配牌 · 已选：${
+          tributeSelectedCard ? formatCard(tributeSelectedCard) : '未选择'
+        }`;
+  const hintText = tributePending ? tributeHintText : hintNote ?? hintInfo.hint;
+  const hintTone: 'info' | 'ok' | 'warn' = tributePending
+    ? tributeSelectedCard
+      ? 'ok'
+      : 'info'
+    : hintNote
+      ? 'ok'
+      : hintInfo.tone;
 
   function handleToggleCard(cardId: string) {
     if (!humanTurn) return;
@@ -319,7 +416,7 @@ export default function App() {
         level: latestLevel,
         lastPlay: latestLastPlay,
         clickedCardId: cardId,
-        decomposition: activePlan,
+        decomposition: mergedPlan,
       });
       if (result) {
         setSelected(new Set(result.cards.map((card) => card.id)));
@@ -353,6 +450,41 @@ export default function App() {
     playSound('select');
   }
 
+  /**
+   * 划牌多选：按划过的区间 [lo, hi] 精准切换选中状态
+   * （起始牌原本未选中 → 整段设为选中；原本已选中 → 整段取消选中），不触发智能选牌。
+   * 传入空区间时恢复为起始快照 baseSelectedIds（拖回起点即撤销划选）。
+   */
+  function handleRangeSelect(
+    cardIds: readonly string[],
+    select: boolean,
+    baseSelectedIds: ReadonlySet<string>,
+  ) {
+    if (!humanTurn) return;
+    hintCursorRef.current = 0;
+    setHintNote(null);
+    setSelected(() => {
+      const next = new Set(baseSelectedIds);
+      for (const id of cardIds) {
+        if (select) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+    if (cardIds.length > 0) playSound('select');
+  }
+
+  /** 锁定 / 解锁某个理牌牌组：锁定后切换理牌方案时该组保持不动 */
+  function handleToggleLockGroup(group: HandGroup) {
+    const key = groupCardsKey(group.cards);
+    setLockedGroups((prev) => {
+      const exists = prev.some((item) => groupCardsKey(item.cards) === key);
+      if (exists) return prev.filter((item) => groupCardsKey(item.cards) !== key);
+      return [...prev, group];
+    });
+    playSound('select');
+  }
+
   /** 【提示】：复用拆牌方案与 AI 评估排序的智能提示，连续点击循环切换推荐 */
   function handleHint() {
     const latest = gameRef.current;
@@ -362,7 +494,7 @@ export default function App() {
       latest.round.handOf(HUMAN_SEAT),
       latest.level,
       latest.round.lastValidMove,
-      activePlan,
+      mergedPlan,
     );
     if (options.length === 0) {
       setToast(latest.round.lastValidMove ? '没有大过桌面的牌' : '没有可出的牌');
@@ -394,6 +526,11 @@ export default function App() {
     hintCursorRef.current = 0;
     setHintNote(null);
     setSelected(new Set<string>());
+    // 打出锁定组中的任意一张牌后，该锁定组自动清理（剩余牌重新参与智能理牌）
+    const playedIds = new Set(cardsToPlay.map((card) => card.id));
+    setLockedGroups((prev) =>
+      prev.filter((group) => !group.cards.some((card) => playedIds.has(card.id))),
+    );
     setToast(null);
     commit(advanceState(latest));
   }
@@ -479,6 +616,7 @@ export default function App() {
     lastResultRef.current = null;
     setFlow(null);
     setSelected(new Set<string>());
+    setLockedGroups([]);
     setToast(null);
     setHintNote(null);
     setCeremony({
@@ -508,14 +646,25 @@ export default function App() {
       level: nextLevel,
       roundNumber,
       humanSeat: HUMAN_SEAT,
-      // 中 / 高级 AI 使用智能还贡（拆牌后最孤立的废牌，不破坏顺子 / 炸弹 / 连对）
-      strategy: difficulty !== 'novice' ? { chooseReturnCard: chooseSmartReturnCard } : undefined,
+      // 中 / 高级 AI 使用智能还贡 / 智能挑牌：
+      // 还贡——拆牌后结构破坏最小的孤立废牌（保留顺子中枢 / 炸弹 / 连对）；
+      // 挑牌——把两张还牌分别试加入手牌，挑最补牌型、手数下降最多的那张。
+      strategy:
+        difficulty !== 'novice'
+          ? {
+              chooseReturnCard: chooseSmartReturnCard,
+              choosePriorityCard: chooseSmartPriorityCard,
+            }
+          : undefined,
     });
     hintCursorRef.current = 0;
     setSelected(new Set<string>());
+    setLockedGroups([]);
     setToast(null);
     setHintNote(null);
     setPlanIndex(0);
+    // 新一局 / 还贡选牌阶段默认回到智能理牌视图，方便对照牌型结构挑牌
+    setSortMode('plan');
     if (nextFlow.stage === 'summary') {
       beginCeremony(nextFlow);
       return;
@@ -524,10 +673,23 @@ export default function App() {
     playSound('select');
   }
 
-  /** 进贡弹窗：点选还贡牌 / 优先挑选牌 */
+  /** 进贡交互：点选还贡牌（下方手牌）/ 优先挑选牌（桌面中央） */
   function handleTributeSelect(cardId: string) {
+    if (!flow) return;
+    // 双贡优先挑选：再次点击已选中的还牌即确认收入囊中
+    if (flow.stage === 'priority' && flow.selectedId === cardId) {
+      handleTributeConfirm();
+      return;
+    }
     setFlow((prev) => (prev ? selectTributeFlowCard(prev, cardId) : prev));
     playSound('select');
+  }
+
+  /** 还贡选牌：底部智能理牌手牌区直接点选合规的 ≤10 非逢人配牌 */
+  function handleTributeHandSelect(cardId: string) {
+    if (!flow || flow.stage !== 'return') return;
+    if (!flow.options.some((card) => card.id === cardId)) return;
+    handleTributeSelect(cardId);
   }
 
   /** 进贡弹窗：确认还贡 / 优先挑选 → 桌面展示进贡还贡牌面（停留 2.8 秒后进入首轮出牌） */
@@ -562,6 +724,7 @@ export default function App() {
     setFlow(null);
     setCeremony(null);
     setSelected(new Set<string>());
+    setLockedGroups([]);
     setToast(null);
     setHintNote(null);
     setSortMode('plan');
@@ -580,21 +743,70 @@ export default function App() {
   const sortLabel =
     sortMode === 'natural'
       ? '理牌 · 按大小'
-      : `${activePlan?.label ?? '智能理牌'} ${safePlanIndex + 1}/${plans.length}`;
+      : `${activePlan?.label || '智能理牌'} ${safePlanIndex + 1}/${plans.length}`;
+
+  // ---- 还贡 / 双贡优先挑选阶段：牌桌与底部手牌区切换到新一局数据 ----
+  const boardTeamLevels =
+    tributePending && game.result ? game.result.teamLevelsAfter : game.teamLevels;
+  const boardRoundNumber = tributePending && flow ? flow.roundNumber : game.roundNumber;
+  const boardActivities: Record<Seat, SeatAction> = tributePending
+    ? {
+        north: { kind: 'idle' },
+        east: { kind: 'idle' },
+        south: { kind: 'idle' },
+        west: { kind: 'idle' },
+      }
+    : game.activities;
+  const boardHandCounts =
+    tributePending && flow
+      ? {
+          north: flow.context.hands.north.length,
+          east: flow.context.hands.east.length,
+          south: flow.context.hands.south.length,
+          west: flow.context.hands.west.length,
+        }
+      : handCounts;
+  const boardBanner =
+    tributePending && flow
+      ? `第 ${flow.roundNumber} 局 · ${
+          flow.stage === 'return'
+            ? '还贡选牌：在下方手牌中点选要还出的牌'
+            : '双贡优先挑选：在桌面中央点选想要的还牌'
+        }`
+      : game.banner;
+  /** 人类还贡时，底部手牌区仅合规的 ≤10 非逢人配牌高亮可点，其余牌置灰防误触 */
+  const eligibleIds =
+    tributePending && flow && flow.stage === 'return'
+      ? new Set(flow.options.map((card) => card.id))
+      : undefined;
+  const playerSelectedIds: ReadonlySet<string> =
+    tributePending && flow
+      ? new Set<string>(flow.selectedId ? [flow.selectedId] : [])
+      : selected;
+  const playerIsMyTurn = tributePending ? flow?.stage === 'return' : humanTurn;
+  const tributePanel =
+    tributePending && flow ? (
+      <TributeDialog
+        flow={flow}
+        onSelect={handleTributeSelect}
+        onConfirm={handleTributeConfirm}
+        onStartRound={handleTributeStart}
+      />
+    ) : null;
 
   return (
     <div className="app">
       <GameBoard
-        level={game.level}
-        teamLevels={game.teamLevels}
-        roundNumber={game.roundNumber}
-        currentTurn={round.currentTurn}
-        lastPlay={lastPlay}
-        lastMoveBy={round.lastMoveBy}
-        activities={game.activities}
-        handCounts={handCounts}
-        finishedOrder={round.finishedOrder}
-        banner={game.banner}
+        level={displayLevel}
+        teamLevels={boardTeamLevels}
+        roundNumber={boardRoundNumber}
+        currentTurn={tributePending ? HUMAN_SEAT : round.currentTurn}
+        lastPlay={tributePending ? null : lastPlay}
+        lastMoveBy={tributePending ? null : round.lastMoveBy}
+        activities={boardActivities}
+        handCounts={boardHandCounts}
+        finishedOrder={tributePending ? [] : round.finishedOrder}
+        banner={boardBanner}
         soundOn={soundOn}
         onToggleSound={handleToggleSound}
         difficulty={difficulty}
@@ -606,23 +818,28 @@ export default function App() {
         onRestart={handleRestart}
         showcase={ceremony}
         onSkipShowcase={handleSkipShowcase}
-        playedCards={playedCards}
+        tributePanel={tributePanel}
+        playedCards={tributePending ? [] : playedCards}
         myHand={hand}
       >
         <PlayerHand
           cards={displayedHand}
-          level={game.level}
-          selectedIds={selected}
-          isMyTurn={humanTurn}
-          canPlay={humanTurn && hintInfo.valid}
-          canPass={humanTurn && lastPlay !== null}
-          canHint={humanTurn}
+          level={displayLevel}
+          selectedIds={playerSelectedIds}
+          isMyTurn={playerIsMyTurn}
+          canPlay={tributePending ? false : humanTurn && hintInfo.valid}
+          canPass={tributePending ? false : humanTurn && lastPlay !== null}
+          canHint={tributePending ? false : humanTurn}
           hint={hintText}
           hintTone={hintTone}
           sortLabel={sortLabel}
           groups={sortMode === 'plan' ? planGroups : undefined}
-          onSelectGroup={handleSelectGroup}
-          onToggleCard={handleToggleCard}
+          eligibleIds={eligibleIds}
+          lockedGroupKeys={lockedGroupKeys}
+          onSelectGroup={tributePending ? undefined : handleSelectGroup}
+          onToggleLockGroup={handleToggleLockGroup}
+          onRangeSelect={tributePending ? undefined : handleRangeSelect}
+          onToggleCard={tributePending ? handleTributeHandSelect : handleToggleCard}
           onPlay={handlePlay}
           onPass={handlePass}
           onSort={handleSort}
@@ -644,7 +861,7 @@ export default function App() {
         />
       ) : null}
 
-      {flow ? (
+      {flow && flow.stage === 'summary' ? (
         <TributeDialog
           flow={flow}
           onSelect={handleTributeSelect}

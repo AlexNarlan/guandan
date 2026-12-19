@@ -36,8 +36,15 @@ export interface TributeExchange {
 export interface TributeChoiceStrategies {
   /** 收贡方（头游 / 二游）选择还贡牌；返回 null 表示没有牌可还 */
   readonly chooseReturnCard?: (hand: readonly Card[], level: Level) => Card | null;
-  /** 双贡时进贡大牌者在两张还贡牌中优先挑选一张 */
-  readonly choosePriorityCard?: (options: readonly Card[], level: Level) => Card;
+  /**
+   * 双贡时进贡大牌者在两张还贡牌中优先挑选一张；
+   * hand 为进贡大牌者当前手牌（已扣除进贡牌，尚未收入还牌），供 AI 试算整手估值。
+   */
+  readonly choosePriorityCard?: (
+    options: readonly Card[],
+    level: Level,
+    hand?: readonly Card[],
+  ) => Card;
 }
 
 /**
@@ -426,7 +433,7 @@ export function completeTribute(
     if (!matched) throw new Error('进贡异常：优先挑选的牌不在还贡牌之中');
     preferred = matched;
   } else {
-    preferred = choosePriorityCard(priorityPool, level);
+    preferred = choosePriorityCard(priorityPool, level, hands[bigGiver]);
     if (!priorityPool.some((item) => item.id === preferred.id)) {
       throw new Error('进贡异常：优先挑选的牌不在还贡牌之中');
     }

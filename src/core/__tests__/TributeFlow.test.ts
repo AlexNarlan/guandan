@@ -253,6 +253,50 @@ describe('TributeFlow：人类交互状态机', () => {
     expect(done.settlement!.firstLead).toBe('south');
   });
 
+  it('人类还贡确认时沿用创建流程注入的 AI 策略（另一位赢家还贡 + 大牌进贡者挑牌）', () => {
+    const previous = makePrevious({
+      first: 'south',
+      second: 'north',
+      lastPlace: ['east', 'west'],
+    });
+    const flow = createTributeFlow({
+      previousResult: previous,
+      hands: {
+        south: cards('SK', 'S9', 'S4'),
+        north: cards('SA', 'S7', 'S3'),
+        east: cards('BJ', 'S3'),
+        west: cards('LJ', 'S4'),
+      },
+      level,
+      roundNumber: 2,
+      humanSeat: 'south',
+      strategy: {
+        // AI 二游（北）固定还 ♠7（默认策略会还最小的 ♠3）
+        chooseReturnCard: (hand) => hand.find((card) => card.rank === '7') ?? null,
+        // AI 进贡大牌者（东）固定挑 ♠4（默认策略会挑点数更大的 ♠7）
+        choosePriorityCard: (options) =>
+          options.find((card) => card.rank === '4') ?? options[0],
+      },
+    });
+    expect(flow.stage).toBe('return');
+    // 南（人类）还 ♠4
+    const chosen = flow.options.find((card) => card.rank === '4')!;
+    const done = confirmTributeFlow(selectTributeFlowCard(flow, chosen.id));
+    expect(done.stage).toBe('summary');
+    const exchanges = done.settlement!.exchanges;
+    expect(exchanges.find((item) => item.kind === 'return' && item.from === 'south')?.card.rank).toBe(
+      '4',
+    );
+    // 北（AI）按注入策略还 ♠7
+    expect(exchanges.find((item) => item.kind === 'return' && item.from === 'north')?.card.rank).toBe(
+      '7',
+    );
+    // 东（AI 大牌进贡者）按注入策略挑走 ♠4
+    expect(exchanges.find((item) => item.kind === 'return' && item.to === 'east')?.card.rank).toBe(
+      '4',
+    );
+  });
+
   it('全 AI 进还贡：直接进入 summary 并给出可读明细', () => {
     const previous = makePrevious({
       first: 'north',

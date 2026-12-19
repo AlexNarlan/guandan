@@ -6,7 +6,11 @@ import { GameRound } from '../GameRound';
 import { SEATS, dealCards, mulberry32, partnerOf } from '../Deck';
 import type { Seat } from '../Deck';
 import { BasicBot } from '../BasicBot';
-import { chooseSmartReturnCard, decomposeHand } from '../ai/HandDecomposer';
+import {
+  chooseSmartPriorityCard,
+  chooseSmartReturnCard,
+  decomposeHand,
+} from '../ai/HandDecomposer';
 import {
   GuanDanAI,
   buildAIPlayerObservation,
@@ -167,7 +171,8 @@ describe('HandDecomposer 最优拆牌器', () => {
   });
 
   it('逢人配用于补齐顺子 / 升级炸弹，保留炸弹价值', () => {
-    const straight = decomposeHand(cards('S4', 'S5', 'S6', 'S7', 'H3'), '3');
+    // 非同花的 4 5 6 7 + 逢人配 3：补齐为 3-7 顺子（补成 3-7 同花顺的场景见 HandDecomposerVariants 专项测试）
+    const straight = decomposeHand(cards('S4', 'C5', 'D6', 'S7', 'H3'), '3');
     expect(straight.handCount).toBe(1);
     expect(straight.groups[0].kind).toBe('straight');
     expect(straight.groups[0].wildsUsed).toBe(1);
@@ -308,6 +313,47 @@ describe('智能还贡：不破坏炸弹 / 顺子 / 连对，优先还最孤立�
     const chosen = chooseSmartReturnCard(hand, '2');
     expect(chosen).not.toBeNull();
     expect(chosen!.rank).toBe('9');
+  });
+
+  it('保留顺子中枢牌：优先还掉不在顺子骨架中枢上的孤立废牌', () => {
+    // 3-4-5-6 是顺子骨架（4、5 位于中枢），8-9 相对孤立：还 9 对整手结构破坏最小
+    const hand = cards('S3', 'C4', 'D5', 'S6', 'C8', 'D9');
+    const chosen = chooseSmartReturnCard(hand, '2');
+    expect(chosen).not.toBeNull();
+    expect(chosen!.rank).toBe('9');
+    // 还掉 9 后 3-4-5-6 连续骨架完整保留，手数不增加
+    const before = decomposeHand(hand, '2');
+    const after = decomposeHand(
+      hand.filter((card) => card.id !== chosen!.id),
+      '2',
+    );
+    expect(after.handCount).toBeLessThanOrEqual(before.handCount);
+  });
+});
+
+describe('双贡优先挑牌：把候选牌试加入手牌，按整手估值挑最能补全牌型的还牌', () => {
+  it('优先挑选能补全顺子的还牌：♥7 凑成 3-4-5-6-7 顺子，♣8 不成牌型', () => {
+    const hand = cards('S3', 'C4', 'D5', 'S6', 'C9', 'DK');
+    const options = cards('H7', 'C8');
+    const chosen = chooseSmartPriorityCard(options, '2', hand);
+    expect(chosen.rank).toBe('7');
+
+    const before = decomposeHand(hand, '2').handCount;
+    const withSeven = decomposeHand([...hand, options[0]], '2');
+    const withEight = decomposeHand([...hand, options[1]], '2');
+    expect(withSeven.handCount).toBeLessThan(before);
+    expect(withSeven.handCount).toBeLessThan(withEight.handCount);
+  });
+
+  it('优先挑选能补全炸弹的还牌：♥8 补成 4 张 8 炸弹', () => {
+    const hand = cards('S8', 'C8', 'D8', 'S3', 'C4', 'SK');
+    const options = cards('H8', 'D9');
+    const chosen = chooseSmartPriorityCard(options, '2', hand);
+    expect(chosen.rank).toBe('8');
+    const withEight = decomposeHand([...hand, options[0]], '2');
+    const withNine = decomposeHand([...hand, options[1]], '2');
+    expect(withEight.bombValue).toBeGreaterThan(withNine.bombValue);
+    expect(withEight.handCount).toBeLessThanOrEqual(withNine.handCount);
   });
 });
 

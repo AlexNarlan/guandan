@@ -408,6 +408,116 @@ describe('逢人配进阶场景', () => {
   });
 });
 
+describe('逢人配多重解释：取牌型等级最高、同牌型下有效点数最大', () => {
+  it('♠10 ♠J ♠Q ♠K + ♥2：既可当 9-K，也可当 10-J-Q-K-A，取最大的 10JQKA 同花顺', () => {
+    const all = evaluateAll(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2');
+    // 同时枚举出同花顺与普通顺子的全部窗口解释
+    const flushes = all.filter((h) => h.kind === 'straightFlush');
+    const straights = all.filter((h) => h.kind === 'straight');
+    expect(flushes.map((h) => h.value)).toEqual([14, 13]);
+    expect(flushes.map((h) => h.mainRank)).toEqual(['A', 'K']);
+    expect(straights.map((h) => h.value)).toEqual([14, 13]);
+
+    // 同花顺（炸弹等级 3）高于普通顺子（非炸弹），且取点数最大的 10JQKA
+    const best = evaluate(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2')!;
+    expect(best.kind).toBe('straightFlush');
+    expect(best.bombTier).toBe(BOMB_TIER.STRAIGHT_FLUSH);
+    expect(best.value).toBe(14);
+    expect(best.mainRank).toBe('A');
+    expect(best.wildAssignments[0]).toMatchObject({ asRank: 'A', asSuit: 'spades' });
+
+    // 指定牌型时同样取该牌型下的最强解释
+    expect(evaluateAs(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2', 'straightFlush')!.value).toBe(14);
+    expect(evaluateAs(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2', 'straight')!.value).toBe(14);
+  });
+
+  it('AA + KK + ♥配：既可当 AAA 带 KK，也可当 KKK 带 AA，取三张点数更大的 AAA 带 KK', () => {
+    const specs = ['SA', 'CA', 'SK', 'CK', 'H5'];
+    const all = evaluateAll(cards(...specs), '5');
+    const fullHouses = all.filter((h) => h.kind === 'fullHouse');
+    expect(fullHouses.map((h) => h.value)).toEqual([14, 13]);
+    expect(fullHouses.map((h) => h.mainRank)).toEqual(['A', 'K']);
+
+    const best = evaluate(cards(...specs), '5')!;
+    expect(best.kind).toBe('fullHouse');
+    expect(best.value).toBe(14);
+    expect(best.mainRank).toBe('A');
+    expect(best.wildAssignments[0]).toMatchObject({ asRank: 'A', asSuit: null });
+
+    // 指定三带二解释时仍取 AAA 带 KK，且逢人配的第二种解释（KKK 带 AA）也可被枚举到
+    const asFullHouse = evaluateAs(cards(...specs), '5', 'fullHouse')!;
+    expect(asFullHouse.value).toBe(14);
+    expect(fullHouses[1].wildAssignments[0]).toMatchObject({ asRank: 'K', asSuit: null });
+  });
+
+  it('2 3 4 5 + ♥配：既可当 A2345，也可当 23456，取点数更大的 23456 顺子', () => {
+    const specs = ['S2', 'H3', 'C4', 'D5', 'H5'];
+    const all = evaluateAll(cards(...specs), '5');
+    const straights = all.filter((h) => h.kind === 'straight');
+    expect(straights.map((h) => h.value)).toEqual([6, 5]);
+    expect(straights.map((h) => h.mainRank)).toEqual(['6', '5']);
+    expect(straights[0].wildAssignments[0]).toMatchObject({ asRank: '6', asSuit: null });
+    expect(straights[1].wildAssignments[0]).toMatchObject({ asRank: 'A', asSuit: null });
+
+    const best = evaluate(cards(...specs), '5')!;
+    expect(best.kind).toBe('straight');
+    expect(best.value).toBe(6);
+    expect(best.mainRank).toBe('6');
+  });
+
+  it('同时能配出同花顺与普通顺子时，取同花顺（即便普通顺子点数更高也一样优先炸弹等级）', () => {
+    // ♠5 ♠6 ♠8 ♠9 + ♥2：同花顺 ♠5-9 与普通顺子 5-9 并存，同花顺等级更高
+    const specs = ['S5', 'S6', 'S8', 'S9', 'H2'];
+    const all = evaluateAll(cards(...specs), '2');
+    expect(all.map((h) => [h.kind, h.value])).toEqual([
+      ['straightFlush', 9],
+      ['straight', 9],
+    ]);
+    const best = evaluate(cards(...specs), '2')!;
+    expect(best.kind).toBe('straightFlush');
+    expect(best.bombTier).toBe(BOMB_TIER.STRAIGHT_FLUSH);
+    expect(best.wildAssignments[0]).toMatchObject({ asRank: '7', asSuit: 'spades' });
+  });
+
+  it('两张逢人配：穷举所有窗口并取最大的 10JQKA 同花顺', () => {
+    // ♠10 ♠J ♠Q + 两张 ♥2：缺口 K、A 时组成最大同花顺 10-J-Q-K-A
+    const specs = ['S10', 'SJ', 'SQ', 'H2', 'H2'];
+    const flushes = evaluateAll(cards(...specs), '2').filter((h) => h.kind === 'straightFlush');
+    expect(flushes.map((h) => h.value)).toEqual([14, 13, 12]);
+    expect(flushes[0].mainRank).toBe('A');
+    expect(flushes[0].wildAssignments.map((w) => w.asRank)).toEqual(['K', 'A']);
+
+    const best = evaluate(cards(...specs), '2')!;
+    expect(best.kind).toBe('straightFlush');
+    expect(best.value).toBe(14);
+    expect(best.mainRank).toBe('A');
+  });
+
+  it('A2345 边界：A 作 1 时逢人配补 5 组成最小的 A2345 同花顺', () => {
+    const specs = ['SA', 'S2', 'S3', 'S4', 'H5'];
+    const all = evaluateAll(cards(...specs), '5');
+    expect(all[0].kind).toBe('straightFlush');
+    expect(all[0].value).toBe(5);
+    expect(all[0].mainRank).toBe('5');
+    expect(all[0].wildAssignments[0]).toMatchObject({ asRank: '5', asSuit: 'spades' });
+  });
+
+  it('两张逢人配补齐连对 / 钢板时，同牌型取最大点数并保留全部解释', () => {
+    // 两张 ♥5 + 6 6 7 7：连对可取 6-7-8（点数 8）或 5-6-7（点数 7），钢板取 666777（点数 7）
+    const specs = ['S6', 'C6', 'S7', 'C7', 'H5', 'H5'];
+    const all = evaluateAll(cards(...specs), '5');
+    expect(all.map((h) => [h.kind, h.value])).toEqual([
+      ['consecutivePairs', 8],
+      ['steelPlate', 7],
+      ['consecutivePairs', 7],
+    ]);
+    const best = evaluate(cards(...specs), '5')!;
+    expect(best.kind).toBe('consecutivePairs');
+    expect(best.value).toBe(8);
+    expect(best.wildAssignments.map((w) => w.asRank)).toEqual(['8', '8']);
+  });
+});
+
 describe('炸弹大小判定', () => {
   const level: Level = '5';
 

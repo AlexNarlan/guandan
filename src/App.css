@@ -828,6 +828,11 @@
   /* 自适应宽度铺满容器，绝不出现横向滚动条 */
   overflow-x: hidden;
   overflow-y: hidden;
+  /* 划牌多选：禁止 iOS Safari 横向回弹 / 文字选中 / 长按呼出菜单 */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .player-hand__track {
@@ -837,11 +842,20 @@
   max-width: 100%;
   margin: 0 auto;
   padding: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .player-hand__slot {
   position: relative;
   flex: 0 0 auto;
+  touch-action: none;
+}
+
+.player-hand__slot .card {
+  touch-action: none;
 }
 
 .player-hand__slot + .player-hand__slot {
@@ -862,6 +876,21 @@
 
 .player-hand__slot:has(.card--selected) {
   z-index: 30;
+}
+
+/* 划牌多选进行中：取消悬停 / 选中牌的层级抬升，保证 elementFromPoint 稳定命中指针下方那张牌 */
+.player-hand__cards--dragging .player-hand__slot,
+.player-hand__cards--dragging .player-hand__slot:hover,
+.player-hand__cards--dragging .player-hand__slot:has(.card--selected) {
+  z-index: auto;
+}
+
+.player-hand__cards--dragging .card--clickable:hover {
+  transform: none;
+}
+
+.player-hand__cards--dragging .card--clickable.card--selected:hover {
+  transform: translateY(-20px);
 }
 
 .player-hand__empty {
@@ -1309,6 +1338,94 @@
   margin-top: 16px;
 }
 
+/* ---- 还贡选牌 / 双贡优先挑牌：桌面中央紧凑悬浮面板（不遮挡底部手牌区） ---- */
+
+.tribute-center {
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-radius: 14px;
+  border: 1.5px solid #f6c453;
+  background: linear-gradient(180deg, rgba(22, 64, 46, 0.96), rgba(12, 42, 29, 0.96));
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.5),
+    0 0 22px rgba(246, 196, 83, 0.25);
+  text-align: center;
+  animation: showcase-pop 0.28s cubic-bezier(0.2, 1.3, 0.5, 1);
+}
+
+.tribute-center__head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.tribute-center__title {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #ffe8b0;
+  text-shadow: 0 2px 8px rgba(246, 196, 83, 0.4);
+}
+
+.tribute-center__selected {
+  font-size: 12px;
+  color: #cfe3d6;
+  white-space: nowrap;
+}
+
+.tribute-center__selected strong {
+  color: #7fd1ff;
+}
+
+.tribute-center__desc {
+  margin: 0;
+  max-width: 480px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #cfe3d6;
+}
+
+.tribute-center__options {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 28px;
+  padding: 4px 6px 0;
+}
+
+.tribute-center__option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.tribute-center__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tribute-center__count {
+  font-size: 12px;
+  color: #bcd6c7;
+}
+
+.btn--compact {
+  padding: 5px 14px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
 .tribute-hand {
   display: flex;
   align-items: flex-end;
@@ -1349,10 +1466,10 @@
     0 0 20px rgba(127, 209, 255, 0.85);
 }
 
-/* 不可还的牌：灰暗且不可点 */
+/* 不可还的牌：稍微变暗置灰防误触（还贡选牌态用于底部智能理牌手牌区） */
 .card--ineligible {
-  opacity: 0.4;
-  filter: grayscale(0.75);
+  opacity: 0.45;
+  filter: grayscale(0.65);
   cursor: not-allowed;
 }
 
@@ -1410,8 +1527,8 @@
   flex-direction: column;
   align-items: center;
   flex: 0 0 auto;
-  /* 底部留出分组标签高度；标签绝对定位，不参与组宽计算，避免把分组撑宽导致溢出 */
-  padding-bottom: 16px;
+  /* 底部留出分组标签 + 锁头按钮高度；标签绝对定位，不参与组宽计算，避免把分组撑宽导致溢出 */
+  padding-bottom: 19px;
 }
 
 .player-hand__group-cards {
@@ -1419,11 +1536,20 @@
   align-items: flex-end;
 }
 
-.player-hand__group-label {
+/* 牌组标签 + 锁定按钮：整体绝对定位居中，不参与组宽计算，避免把分组撑宽导致溢出 */
+.player-hand__group-tags {
   position: absolute;
   bottom: 0;
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  z-index: 2;
+  white-space: nowrap;
+}
+
+.player-hand__group-label {
   padding: 1px var(--group-label-pad, 6px);
   border: none;
   border-radius: 999px;
@@ -1442,13 +1568,64 @@
 }
 
 .player-hand__group-label:not(:disabled):hover {
-  transform: translateX(-50%) translateY(-2px);
+  transform: translateY(-2px);
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
 }
 
 .player-hand__group-label:disabled {
   cursor: default;
   opacity: 0.85;
+}
+
+/* 紧凑锁头按钮（🔓 / 🔒）：点击锁定或解锁该牌组 */
+.player-hand__group-lock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid rgba(255, 233, 163, 0.35);
+  border-radius: 999px;
+  background: rgba(12, 26, 19, 0.78);
+  font-family: inherit;
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+  transition:
+    transform 0.12s ease,
+    border-color 0.12s ease,
+    background 0.12s ease;
+}
+
+.player-hand__group-lock:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 226, 130, 0.9);
+}
+
+.player-hand__group-lock.is-locked {
+  border-color: #ffd76a;
+  background: rgba(246, 196, 83, 0.35);
+  box-shadow:
+    0 0 0 1px rgba(255, 215, 106, 0.65),
+    0 0 10px rgba(246, 196, 83, 0.55);
+}
+
+/* 已锁定牌组：金色高亮描边 + 微光；固定排在最左，切换理牌方案时保持不动 */
+.player-hand__group--locked .player-hand__group-cards {
+  border-radius: 9px;
+  box-shadow:
+    0 0 0 2px rgba(255, 215, 106, 0.9),
+    0 0 16px rgba(246, 196, 83, 0.55);
+  background: rgba(246, 196, 83, 0.08);
+}
+
+.player-hand__group--locked .player-hand__group-label {
+  background: linear-gradient(135deg, #fff2c2, #ffc247);
+  box-shadow:
+    0 0 0 1px rgba(255, 215, 106, 0.7),
+    0 2px 8px rgba(0, 0, 0, 0.4);
 }
 
 /* ---- 智能选牌开关（历史样式保留兼容） ---- */
@@ -1957,6 +2134,55 @@
     font-size: 10px;
   }
 
+  .tribute-center {
+    gap: 2px;
+    padding: 3px 8px 4px;
+    border-radius: 9px;
+  }
+
+  .tribute-center__head {
+    gap: 2px 8px;
+  }
+
+  .tribute-center__title {
+    font-size: 10.5px;
+  }
+
+  .tribute-center__selected {
+    font-size: 9px;
+  }
+
+  .tribute-center__desc {
+    display: none;
+  }
+
+  .tribute-center__options {
+    gap: 16px;
+    padding: 0;
+  }
+
+  .tribute-center__option {
+    gap: 1px;
+  }
+
+  .tribute-center__option .tribute-option__source {
+    font-size: 9px;
+  }
+
+  .tribute-center__actions {
+    gap: 8px;
+  }
+
+  .tribute-center__count {
+    font-size: 9px;
+  }
+
+  .tribute-center__actions .btn--compact {
+    padding: 2px 8px;
+    font-size: 10px;
+    border-radius: 6px;
+  }
+
   .hand-dock {
     padding: 2px 6px 3px;
     border-radius: 10px;
@@ -1994,13 +2220,19 @@
   }
 
   .player-hand__group {
-    padding-bottom: 12px;
+    padding-bottom: 15px;
   }
 
   .player-hand__group-label {
     padding: 0 4px;
     font-size: 8px;
     line-height: 1.35;
+  }
+
+  .player-hand__group-lock {
+    width: 13px;
+    height: 13px;
+    font-size: 7px;
   }
 
   .player-hand__empty {

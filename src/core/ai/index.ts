@@ -15,6 +15,7 @@ export {
   decomposeHand,
   decomposeHandVariants,
   chooseSmartReturnCard,
+  chooseSmartPriorityCard,
   patternGroupLabel,
   highValueCardIds,
   HIGH_VALUE_KINDS,

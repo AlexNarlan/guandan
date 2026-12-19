@@ -429,11 +429,54 @@ function evaluateJokerBomb(cards: readonly Card[]): EvaluatedHand[] {
 }
 
 // ---------------------------------------------------------------------------
+// 牌力排序（逢人配多重解释的最优选择）
+// ---------------------------------------------------------------------------
+
+/**
+ * 牌型等级（仅用于“同炸弹等级 + 同有效点数”时的稳定排序兜底）。
+ * 炸弹等级仍以 BOMB_TIER 为准（4炸 < 5炸 < 同花顺 < 6炸 < 7炸 < 8炸 < 天王炸），
+ * 这里只在非炸弹之间（如钢板 vs 三连对）给出与智能提示一致的牌型强弱顺序。
+ */
+const PATTERN_KIND_RANK: Record<PatternKind, number> = {
+  single: 0,
+  pair: 1,
+  triple: 2,
+  fullHouse: 3,
+  straight: 4,
+  consecutivePairs: 5,
+  steelPlate: 6,
+  bomb: 7,
+  straightFlush: 8,
+  jokerBomb: 9,
+};
+
+/**
+ * 逢人配多重解释的牌力比较：
+ * 1. 先比炸弹等级（牌型等级），如 同花顺 > 5 张炸 > 三带二；
+ * 2. 同等级再比有效点数（如 10JQKA 顺子 > 9-K 顺子、AAA带KK > KKK带AA）；
+ * 3. 炸弹等级与点数均相同时，按牌型等级兜底，保证排序结果确定且“最强解释”始终在最前。
+ */
+function compareEvaluatedStrength(a: EvaluatedHand, b: EvaluatedHand): number {
+  if (a.bombTier !== b.bombTier) return b.bombTier - a.bombTier;
+  if (a.value !== b.value) return b.value - a.value;
+  return PATTERN_KIND_RANK[b.kind] - PATTERN_KIND_RANK[a.kind];
+}
+
+// ---------------------------------------------------------------------------
 // 对外 API
 // ---------------------------------------------------------------------------
 
 /**
- * 判定一组牌的全部合法解释（含逢人配的不同用法），按牌力从强到弱排序。
+ * 判定一组牌的全部合法解释（穷举所有逢人配替换方案），按牌力从强到弱排序。
+ * 每个牌型判定函数都会枚举所有可能的解释：
+ * - 对子 / 三张 / 炸弹 / 三带二：确定三张与对子点数，逢人配补足缺口；
+ * - 顺子 / 同花顺：枚举 A2345 ~ 10JQKA 全部 10 个窗口；
+ * - 连对 / 钢板：枚举全部连续窗口（A 可作 1 或 14）。
+ * 多种解释并存的典型牌例：
+ * - ♠10 ♠J ♠Q ♠K + ♥2(逢人配) → 既能当 9-K 也能当 10-A，取 10JQKA 同花顺；
+ * - AA + KK + 逢人配 → 既能当 AAA 带 KK 也能当 KKK 带 AA，取 AAA 带 KK；
+ * - 2 3 4 5 + 逢人配 → 既能当 A2345 也能当 23456，取 23456；
+ * - 同花顺与普通顺子并存时取同花顺（炸弹等级更高）。
  * 无法组成任何合法牌型时返回空数组。
  */
 export function evaluateAll(cards: readonly Card[], level: Level): EvaluatedHand[] {
@@ -478,7 +521,7 @@ export function evaluateAll(cards: readonly Card[], level: Level): EvaluatedHand
       break;
   }
 
-  results.sort((a, b) => b.bombTier - a.bombTier || b.value - a.value);
+  results.sort(compareEvaluatedStrength);
   return results;
 }
 

@@ -184,3 +184,158 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
     expect(base[2].label).toBe('残局动态推荐');
   });
 });
+
+describe('HandDecomposer：逢人配补齐同花顺（4 花色 × 10 个 5 连窗口）', () => {
+  const expectFlush = (
+    hand: ReturnType<typeof cards>,
+    level: '2' | '5',
+    expected: { value: number; mainRank: string; wildsUsed: number },
+  ) => {
+    const plan = decomposeHand(hand, level);
+    expect(plan.handCount).toBe(1);
+    expect(plan.groups).toHaveLength(1);
+    const group = plan.groups[0];
+    expect(group.kind).toBe('straightFlush');
+    expect(group.isBomb).toBe(true);
+    expect(group.label).toBe('同花顺');
+    expect(group.value).toBe(expected.value);
+    expect(group.hand.mainRank).toBe(expected.mainRank);
+    expect(group.hand.kind).toBe('straightFlush');
+    expect(group.hand.bombTier).toBe(3);
+    expect(group.wildsUsed).toBe(expected.wildsUsed);
+    // 组内牌不重不漏覆盖整手牌
+    expect(group.cards.map((card) => card.id).sort()).toEqual(
+      hand.map((card) => card.id).sort(),
+    );
+    expect(plan.bombValue).toBeGreaterThanOrEqual(300 + expected.value);
+    return group;
+  };
+
+  it('1 张逢人配补同花顺缺口：♠5 ♠6 ♠8 ♠9 + ♥2(打 2) → ♠5-6-7-8-9', () => {
+    const group = expectFlush(cards('S5', 'S6', 'S8', 'S9', 'H2'), '2', {
+      value: 9,
+      mainRank: '9',
+      wildsUsed: 1,
+    });
+    expect(group.hand.wildAssignments[0]).toMatchObject({ asRank: '7', asSuit: 'spades' });
+  });
+
+  it('1 张逢人配补红桃同花顺：♥3 ♥4 ♥6 ♥7 + ♥2(打 2) → ♥3-4-5-6-7', () => {
+    const group = expectFlush(cards('H3', 'H4', 'H6', 'H7', 'H2'), '2', {
+      value: 7,
+      mainRank: '7',
+      wildsUsed: 1,
+    });
+    expect(group.hand.wildAssignments[0]).toMatchObject({ asRank: '5', asSuit: 'hearts' });
+  });
+
+  it('2 张逢人配补同花顺缺口：♠5 ♠6 ♠7 + 两张 ♥2 → 取最大窗口 ♠5-6-7-8-9', () => {
+    const group = expectFlush(cards('S5', 'S6', 'S7', 'H2', 'H2'), '2', {
+      value: 9,
+      mainRank: '9',
+      wildsUsed: 2,
+    });
+    expect(group.hand.wildAssignments.map((w) => w.asRank).sort()).toEqual(['8', '9']);
+  });
+
+  it('A2345 边界：♠A ♠2 ♠3 ♠4 + 逢人配 ♥5(打 5) → A 作 1 的 ♠A-2-3-4-5 同花顺', () => {
+    const group = expectFlush(cards('SA', 'S2', 'S3', 'S4', 'H5'), '5', {
+      value: 5,
+      mainRank: '5',
+      wildsUsed: 1,
+    });
+    expect(group.hand.wildAssignments[0]).toMatchObject({ asRank: '5', asSuit: 'spades' });
+  });
+
+  it('10JQKA 边界：♠10 ♠J ♠Q ♠K + 逢人配 ♥2(打 2) → A 作 14 的 ♠10-J-Q-K-A 同花顺', () => {
+    const group = expectFlush(cards('S10', 'SJ', 'SQ', 'SK', 'H2'), '2', {
+      value: 14,
+      mainRank: 'A',
+      wildsUsed: 1,
+    });
+    expect(group.hand.wildAssignments[0]).toMatchObject({ asRank: 'A', asSuit: 'spades' });
+  });
+
+  it('♠4 ♠5 ♠6 ♠7 + 逢人配 ♥3(打 3) 应识别为同花顺而不是普通顺子', () => {
+    const hand = cards('S4', 'S5', 'S6', 'S7', 'H3');
+    const plan = decomposeHand(hand, '3');
+    expect(plan.handCount).toBe(1);
+    expect(plan.groups[0].kind).toBe('straightFlush');
+    expect(plan.groups[0].value).toBe(8);
+    expect(plan.groups[0].wildsUsed).toBe(1);
+  });
+
+  it('同花顺 + 剩余散牌：方案 1 / 方案 3 保留逢人配同花顺，且完整覆盖整手牌', () => {
+    const hand = cards('S5', 'S6', 'S8', 'S9', 'H2', 'C3');
+    const variants = decomposeHandVariants(hand, '2', 3);
+    expect(variants.length).toBeGreaterThanOrEqual(2);
+    const minimal = variants[0];
+    expect(minimal.groups.some((group) => group.kind === 'straightFlush')).toBe(true);
+    expect(minimal.handCount).toBe(2);
+    expect(
+      variants.some((variant) =>
+        variant.groups.some((group) => group.kind === 'straightFlush' && group.wildsUsed === 1),
+      ),
+    ).toBe(true);
+    for (const variant of variants) {
+      const ids = variant.groups.flatMap((group) => group.cards.map((card) => card.id));
+      expect(new Set(ids).size).toBe(hand.length);
+      expect(ids).toHaveLength(hand.length);
+    }
+  });
+});
+
+describe('HandDecomposer：炸弹/同花顺优先——剩余散牌按手数最少二次理牌', () => {
+  const idsOf = (variant: {
+    readonly groups: readonly { readonly cards: readonly { readonly id: string }[] }[];
+  }): string[] => variant.groups.flatMap((group) => group.cards.map((card) => card.id));
+
+  it('先锁定 4 张 6 炸弹，剩余 ♠7-10 + 逢人配自动凑成同花顺，而不是散落成单张', () => {
+    // ♠6-10 同花顺 + ♣6 ♦6 ♥6 可作 4 张 6 炸弹；另有 ♣4 ♦5 与逢人配 ♥2
+    const hand = cards('S6', 'S7', 'S8', 'S9', 'S10', 'C6', 'D6', 'H6', 'C4', 'D5', 'H2');
+    const variants = decomposeHandVariants(hand, '2', 3);
+    const bombPlan = variants.find((variant) => variant.label === '炸弹/同花顺最多');
+    expect(bombPlan).toBeDefined();
+
+    // 高价值炸弹优先：保留 4 张 6 的纯自然炸弹（不消耗逢人配）
+    const naturalBomb = bombPlan!.groups.find((group) => group.kind === 'bomb');
+    expect(naturalBomb).toBeDefined();
+    expect(naturalBomb!.cards).toHaveLength(4);
+    expect(naturalBomb!.cards.every((card) => card.rank === '6')).toBe(true);
+    expect(naturalBomb!.wildsUsed).toBe(0);
+
+    // 剩余散牌二次理牌：♠7 ♠8 ♠9 ♠10 + 逢人配 ♥2 自动凑成同花顺
+    expect(bombPlan!.groups.some((group) => group.kind === 'straightFlush')).toBe(true);
+    // 整手仅炸弹 + 同花顺 + 两张散牌（4 手），而不是 6 张散牌各自成单
+    expect(bombPlan!.handCount).toBeLessThanOrEqual(4);
+    expect(
+      bombPlan!.groups.filter((group) => group.kind === 'single').length,
+    ).toBeLessThanOrEqual(2);
+
+    // 完整覆盖整手牌，不重不漏
+    const ids = idsOf(bombPlan!);
+    expect(new Set(ids).size).toBe(hand.length);
+    expect(ids).toHaveLength(hand.length);
+  });
+
+  it('保留 4 张 6 炸弹后，剩余牌凑出三连对 / 对子，使整手更整洁好出', () => {
+    const hand = cards(
+      'S6', 'S7', 'S8', 'S9', 'S10',
+      'C6', 'D6', 'H6',
+      'C7', 'D8', 'C9', 'D10',
+    );
+    const variants = decomposeHandVariants(hand, '2', 3);
+    const bombPlan = variants.find((variant) => variant.label === '炸弹/同花顺最多');
+    expect(bombPlan).toBeDefined();
+    expect(bombPlan!.groups.some((group) => group.kind === 'bomb')).toBe(true);
+
+    // 剩余 ♠7♣7 ♠8♦8 ♠9♣9 凑成三连对，♠10♦10 成对子：炸弹 1 手 + 三连对 1 手 + 对子 1 手
+    expect(bombPlan!.groups.some((group) => group.kind === 'consecutivePairs')).toBe(true);
+    expect(bombPlan!.groups.some((group) => group.kind === 'pair')).toBe(true);
+    expect(bombPlan!.handCount).toBeLessThanOrEqual(3);
+
+    const ids = idsOf(bombPlan!);
+    expect(new Set(ids).size).toBe(hand.length);
+    expect(ids).toHaveLength(hand.length);
+  });
+});

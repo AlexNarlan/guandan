@@ -400,6 +400,33 @@ describe('双贡流程（正统规矩）', () => {
     expect(formatCard(settlement.exchanges[3].card)).toBe('♠4');
   });
 
+  it('优先挑选策略可读取进贡大牌者当前手牌（供试算整手估值）', () => {
+    const previous = doublePrevious();
+    let seenHand: readonly Card[] | undefined;
+    const settlement = settleTribute({
+      previousResult: previous,
+      hands: {
+        north: cards('SA', 'S7', 'S3'),
+        east: cards('BJ', 'S3'),
+        south: cards('SK', 'S9', 'S4'),
+        west: cards('LJ', 'S4'),
+      },
+      level,
+      strategy: {
+        choosePriorityCard: (options, _lv, hand) => {
+          // 复制一份快照：结算结束会给进贡大牌者补上还贡牌
+          seenHand = hand ? [...hand] : undefined;
+          return options[0];
+        },
+      },
+    });
+    // 东进贡大王后手牌只剩 ♠3（还贡牌尚未收入），试算时传入的正是这份手牌
+    expect(seenHand?.map(formatCard)).toEqual(['♠3']);
+    // 选择了 options[0]（北还出的 ♠3）
+    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'north', to: 'east' });
+    expect(formatCard(settlement.exchanges[2].card)).toBe('♠3');
+  });
+
   it('双贡抗贡：败方两人各持一张大王也可免除进贡，头游先出', () => {
     const previous = doublePrevious();
     const settlement = settleTribute({

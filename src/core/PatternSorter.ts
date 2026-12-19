@@ -313,6 +313,17 @@ const GROUP_PRIORITY: Record<PatternKind, number> = {
 };
 
 /**
+ * 牌组锁定标识：按牌 id 排序拼接。
+ * 分组锁定只关心“哪些牌被固定成一组”，与展示顺序、花色排序无关。
+ */
+export function groupCardsKey(cards: readonly Card[]): string {
+  return cards
+    .map((card) => card.id)
+    .sort()
+    .join('|');
+}
+
+/**
  * 【智能理牌】把 HandDecomposer 生成的一套推荐方案转换为界面分组（带“同花顺”“4炸”等标签）。
  * 分组按价值排序（炸弹 / 同花顺在前，组内按牌力从大到小），不重不漏覆盖整手牌。
  */

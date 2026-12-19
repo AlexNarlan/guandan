@@ -51,6 +51,8 @@ export interface TributeFlowState {
   readonly optionSources: readonly Seat[];
   /** priority：已按默认策略确定的赢家还牌，结算时一并提交 */
   readonly aiReturns: Partial<Record<Seat, Card>>;
+  /** 创建流程时注入的 AI 选择策略（确认结算时作为默认策略，保证智能还贡 / 挑牌生效） */
+  readonly strategy: TributeChoiceStrategies;
   /** 当前玩家点选的牌 id */
   readonly selectedId: string | null;
 }
@@ -75,6 +77,7 @@ export function createTributeFlow(init: TributeFlowInit): TributeFlowState {
     context,
     optionSources: [] as Seat[],
     aiReturns: {} as Partial<Record<Seat, Card>>,
+    strategy,
     selectedId: null,
   };
 
@@ -127,7 +130,7 @@ export function selectTributeFlowCard(flow: TributeFlowState, cardId: string): T
 /** 确认当前选择并完成结算，返回进入 summary 阶段的新状态（未选择时原样返回） */
 export function confirmTributeFlow(
   flow: TributeFlowState,
-  strategy: TributeChoiceStrategies = {},
+  strategy?: TributeChoiceStrategies,
 ): TributeFlowState {
   if (flow.stage === 'summary' || flow.settlement) return flow;
   const selected = flow.options.find((card) => card.id === flow.selectedId);
@@ -137,7 +140,8 @@ export function confirmTributeFlow(
     flow.stage === 'return'
       ? { returnCards: { [flow.humanSeat]: selected } }
       : { returnCards: flow.aiReturns, priorityCard: selected };
-  const settlement = completeTribute(flow.context, choices, strategy);
+  // 未显式传入策略时沿用创建流程时注入的 AI 策略（中 / 高级 AI 智能还贡与挑牌）
+  const settlement = completeTribute(flow.context, choices, strategy ?? flow.strategy);
   return {
     ...flow,
     stage: 'summary',

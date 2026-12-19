@@ -57,6 +57,11 @@ export interface GameBoardProps {
   /** 进贡 / 还贡桌面展示（非 null 时在牌桌中央展示交接牌面并等待 2.5~3 秒） */
   showcase: TributeShowcaseData | null;
   onSkipShowcase: () => void;
+  /**
+   * 还贡选牌 / 双贡优先挑牌的紧凑悬浮面板：渲染在桌面中央区域，
+   * 不遮挡底部 PlayerHand 手牌区与【智能理牌 / 策略切换 / 锁定】工具栏。
+   */
+  tributePanel?: ReactNode;
   /** 已打出的明牌（供合规记牌器统计） */
   playedCards: readonly Card[];
   /** 人类玩家当前手牌（供合规记牌器统计） */
@@ -162,6 +167,7 @@ export function GameBoard({
   onRestart,
   showcase,
   onSkipShowcase,
+  tributePanel,
   playedCards,
   myHand,
   children,
@@ -288,7 +294,9 @@ export function GameBoard({
           </div>
 
           <div className="table-center__stage">
-          {showcase ? (
+          {tributePanel ? (
+            tributePanel
+          ) : showcase ? (
             <div className="tribute-showcase" role="region" aria-label="进贡与还贡展示">
               <div className="tribute-showcase__title">
                 {showcase.resisted
@@ -357,14 +365,16 @@ export function GameBoard({
             </div>
           )}
 
-          <div className="table-center__turn">
-            当前出牌：<strong>{seatLabel(currentTurn)}</strong>
-            <span className="table-center__turn-sub">
-              {currentTurn === 'south' ? '（你）' : '（AI）'}
-            </span>
-          </div>
+          {tributePanel ? null : (
+            <div className="table-center__turn">
+              当前出牌：<strong>{seatLabel(currentTurn)}</strong>
+              <span className="table-center__turn-sub">
+                {currentTurn === 'south' ? '（你）' : '（AI）'}
+              </span>
+            </div>
+          )}
 
-          {finishedOrder.length > 0 ? (
+          {!tributePanel && finishedOrder.length > 0 ? (
             <div className="table-center__ranks">
               {finishedOrder.map((seat, index) => (
                 <span key={seat} className="chip chip--rank">

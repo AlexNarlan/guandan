@@ -8,7 +8,8 @@
  * 3. 阻击对手：对手（尤其下家）剩余 ≤5 张时果断顶大牌卡死；对手 ≤6 张时
  *    才考虑动用炸弹 / 同花顺；
  * 4. 留炸：只有对手快跑（≤6 张）或自己两手内可走完冲刺时才出炸弹；
- * 5. 智能还贡（见 HandDecomposer.chooseSmartReturnCard）。
+ * 5. 智能还贡 / 双贡优先挑牌（见 HandDecomposer.chooseSmartReturnCard /
+ *    chooseSmartPriorityCard：试算还出 / 收入候选牌后的整手估值）。
  *
  * 所有策略函数只接收严格只读的 AIPlayerObservation，绝不接触其他玩家手牌。
  */

@@ -22,8 +22,16 @@ import type {
   NormalRank,
   PatternKind,
   Rank,
+  Suit,
 } from '../types';
-import { effectiveRankValue, evaluate, evaluateAs, isWildCard } from '../CardEvaluator';
+import {
+  effectiveRankValue,
+  evaluate,
+  evaluateAs,
+  isJokerRank,
+  isWildCard,
+  naturalValue,
+} from '../CardEvaluator';
 import { computeRemainingCards } from '../CardCounter';
 import { returnableCards } from '../TributeManager';
 
@@ -206,42 +214,120 @@ function countOfRank(state: BuildState, rank: NormalRank): number {
 // 自然牌组提取
 // ---------------------------------------------------------------------------
 
-/** 同花顺：5 张同花连续自然牌（不使用逢人配） */
-function extractNaturalStraightFlush(state: BuildState): boolean {
+/** 同花顺候选：某一花色某个 5 连窗口的自然牌 + 尚需逢人配补齐的缺口数 */
+interface StraightFlushCandidate {
+  readonly suit: Suit;
+  /** 窗口起点（序列位置 1 = A2345 中的 A，10 = 10JQKA 中的 10） */
+  readonly start: number;
+  /** 窗口终点（序列最大牌位置，用于比较牌力） */
+  readonly end: number;
+  /** 窗口中已有的自然牌（同花色） */
+  readonly naturalCards: readonly Card[];
+  /** 缺口数：需要消耗的逢人配张数 */
+  readonly missing: number;
+}
+
+/**
+ * 枚举所有同花顺候选：遍历 4 种花色 × 全部 5 连窗口（A2345 至 10JQKA，起点 1 ~ 10）。
+ * 只要自然牌缺口数 <= 当前可用逢人配数量（maxWilds），即视为合法同花顺候选。
+ * 例如：
+ * - ♠5 ♠6 ♠8 ♠9 + ♥2(逢人配) → ♠5-6-7-8-9（缺口 1）；
+ * - ♠5 ♠6 ♠7 + 两张逢人配 → ♠5-6-7-8-9（缺口 2，优于 4-8 等更低窗口）；
+ * - ♠A ♠2 ♠3 ♠4 + 逢人配 → ♠A-2-3-4-5（A 作 1）；
+ * - ♠10 ♠J ♠Q ♠K + 逢人配 → ♠10-J-Q-K-A（A 作 14）。
+ * skipRanks 中的点数不会被当作自然牌消耗（保留残局控制牌 / 当前级牌），
+ * 但缺口处仍允许用逢人配补齐。
+ */
+function findStraightFlushCandidates(
+  state: BuildState,
+  maxWilds: number,
+  skipRanks: ReadonlySet<NormalRank> = new Set(),
+): StraightFlushCandidate[] {
+  const candidates: StraightFlushCandidate[] = [];
   for (const suit of SUITS) {
     for (let start = 1; start <= 10; start += 1) {
-      const picked: Card[] = [];
-      let ok = true;
+      const naturalCards: Card[] = [];
+      let missing = 0;
+      let blocked = false;
       for (let value = start; value < start + 5; value += 1) {
         const rank = seqRank(value);
         const card = (state.byRank.get(rank) ?? []).find((item) => item.suit === suit);
         if (!card) {
-          ok = false;
+          // 自然牌缺口，后续用逢人配补齐（王不能当逢人配，纯数字窗口内不会有王）
+          missing += 1;
+          continue;
+        }
+        if (skipRanks.has(rank)) {
+          blocked = true;
           break;
         }
-        picked.push(card);
+        naturalCards.push(card);
       }
-      if (!ok) continue;
-      for (const card of picked) {
-        const rank = card.rank as NormalRank;
-        const list = state.byRank.get(rank) ?? [];
-        const index = list.findIndex((item) => item.id === card.id);
-        if (index >= 0) list.splice(index, 1);
-        if (list.length === 0) state.byRank.delete(rank);
-      }
-      pushGroup(state, {
-        kind: 'straightFlush',
-        cards: picked,
-        value: start + 4,
-        mainRank: seqRank(start + 4),
-        bombTier: BOMB_TIER.STRAIGHT_FLUSH,
-        wildsUsed: 0,
-        wastedWilds: 0,
+      if (blocked) continue;
+      if (missing > maxWilds) continue;
+      candidates.push({
+        suit,
+        start,
+        end: start + 4,
+        naturalCards,
+        missing,
       });
-      return true;
     }
   }
-  return false;
+  return candidates;
+}
+
+/**
+ * 提取一组同花顺：
+ * - allowWild = false 时只提取纯自然同花顺（保留逢人配）；
+ * - allowWild = true 时只要缺口数 <= 当前逢人配数量就可用逢人配补齐。
+ * 选取顺序：优先不消耗逢人配的候选 → 花色顺序（♠♥♣♦）→ 窗口点数从高到低，
+ * 既与原有自然同花顺的提取顺序一致，也保证带逢人配时拿到同花色下最大的同花顺。
+ */
+function extractStraightFlush(
+  state: BuildState,
+  allowWild: boolean,
+  skipRanks: ReadonlySet<NormalRank> = new Set(),
+): boolean {
+  const maxWilds = allowWild ? state.wilds.length : 0;
+  const candidates = findStraightFlushCandidates(state, maxWilds, skipRanks).sort(
+    (a, b) =>
+      a.missing - b.missing ||
+      SUITS.indexOf(a.suit) - SUITS.indexOf(b.suit) ||
+      b.end - a.end,
+  );
+  const best = candidates[0];
+  if (!best) return false;
+
+  // 按 id 精确移除被选中的同花自然牌（两副牌同点数同花色可能有两张）
+  for (const card of best.naturalCards) {
+    const rank = card.rank as NormalRank;
+    const list = state.byRank.get(rank) ?? [];
+    const index = list.findIndex((item) => item.id === card.id);
+    if (index >= 0) list.splice(index, 1);
+    if (list.length === 0) state.byRank.delete(rank);
+  }
+  const wilds = state.wilds.splice(0, best.missing);
+  pushGroup(state, {
+    kind: 'straightFlush',
+    cards: [...best.naturalCards, ...wilds],
+    value: best.end,
+    mainRank: seqRank(best.end),
+    bombTier: BOMB_TIER.STRAIGHT_FLUSH,
+    wildsUsed: best.missing,
+    wastedWilds: 0,
+  });
+  return true;
+}
+
+/** 连续提取同花顺：先纯自然，再用逢人配补缺口（循环直到不再有合法候选） */
+function exhaustStraightFlushes(
+  state: BuildState,
+  skipRanks: ReadonlySet<NormalRank> = new Set(),
+): void {
+  while (extractStraightFlush(state, true, skipRanks)) {
+    /* 继续提取 */
+  }
 }
 
 /** 天王炸：2 小王 + 2 大王 */
@@ -566,6 +652,40 @@ function mergeFullHouses(
 }
 
 
+/**
+ * 【炸弹/同花顺优先】二次理牌：
+ * 用户已锁定的牌组由上层（App）提前排除，本函数只处理拆牌器内部的剩余手牌：
+ * 提取完高价值炸弹与同花顺后，把剩余的全部非炸弹散牌交给“手数最少”求解逻辑
+ * （decomposeHand）重新组合，尽可能凑出钢板、三连对、顺子、三带二，
+ * 使剩余部分的总出牌手数最少，整副手牌既有强火力又整洁好出。
+ */
+function refineLeftoversWithMinimalPlan(state: BuildState): void {
+  const rest: Card[] = [];
+  for (const list of state.byRank.values()) rest.push(...list);
+  rest.push(...state.wilds, ...state.smallJokers, ...state.bigJokers);
+  if (rest.length === 0) return;
+
+  // 清空剩余牌池，改用“手数最少”的二次拆解结果
+  state.byRank.clear();
+  state.wilds.length = 0;
+  state.smallJokers.length = 0;
+  state.bigJokers.length = 0;
+
+  const refined = decomposeHand(rest, state.level);
+  for (const group of refined.groups) {
+    pushGroup(state, {
+      kind: group.kind,
+      cards: [...group.cards],
+      value: group.value,
+      mainRank: group.hand.mainRank,
+      bombTier: group.bombTier,
+      wildsUsed: group.wildsUsed,
+      wastedWilds: wastedWildsOf(group.kind, group.value, group.wildsUsed),
+    });
+  }
+}
+
+
 // ---------------------------------------------------------------------------
 // 剩余逢人配的智能去向
 // ---------------------------------------------------------------------------
@@ -804,6 +924,12 @@ interface PlanStyle {
   readonly fullHouseFirst: boolean;
   /** 避免把当前级牌当作普通连续牌型材料（保留级牌的控制牌价值） */
   readonly avoidLevelSequences: boolean;
+  /**
+   * 【炸弹/同花顺优先】二次理牌：提取完炸弹 / 同花顺（以及连续牌型）后，
+   * 把剩余的全部非炸弹散牌交给“手数最少”求解逻辑（decomposeHand）重新组合，
+   * 尽可能凑出钢板 / 三连对 / 顺子 / 三带二，让整副手牌既有强火力又整洁好出。
+   */
+  readonly refineLeftovers?: boolean;
 }
 
 /**
@@ -849,7 +975,10 @@ const AI_PLAN_STYLES: readonly PlanStyle[] = [
   },
 ];
 
-/** 方案二候选：最大化炸弹 / 同花顺数量（并兼顾炸弹价值） */
+/**
+ * 方案二候选：炸弹 / 同花顺优先——先锁定高价值炸弹与同花顺，
+ * 剩余的非炸弹散牌统一交给“手数最少”求解逻辑做二次理牌（refineLeftovers）。
+ */
 const BOMB_PLAN_STYLES: readonly PlanStyle[] = [
   {
     label: '炸弹/同花顺最多',
@@ -859,6 +988,7 @@ const BOMB_PLAN_STYLES: readonly PlanStyle[] = [
     wildSequences: false,
     fullHouseFirst: false,
     avoidLevelSequences: false,
+    refineLeftovers: true,
   },
   {
     label: '炸弹/同花顺最多',
@@ -868,6 +998,7 @@ const BOMB_PLAN_STYLES: readonly PlanStyle[] = [
     wildSequences: false,
     fullHouseFirst: false,
     avoidLevelSequences: false,
+    refineLeftovers: true,
   },
   {
     label: '炸弹/同花顺最多',
@@ -877,6 +1008,7 @@ const BOMB_PLAN_STYLES: readonly PlanStyle[] = [
     wildSequences: false,
     fullHouseFirst: false,
     avoidLevelSequences: false,
+    refineLeftovers: true,
   },
   {
     label: '炸弹/同花顺最多',
@@ -886,6 +1018,7 @@ const BOMB_PLAN_STYLES: readonly PlanStyle[] = [
     wildSequences: false,
     fullHouseFirst: false,
     avoidLevelSequences: false,
+    refineLeftovers: true,
   },
   {
     label: '炸弹/同花顺最多',
@@ -895,6 +1028,7 @@ const BOMB_PLAN_STYLES: readonly PlanStyle[] = [
     wildSequences: true,
     fullHouseFirst: false,
     avoidLevelSequences: false,
+    refineLeftovers: true,
   },
 ];
 
@@ -1001,10 +1135,8 @@ function runMode(
   if (style.avoidLevelSequences) skipRanks.add(level);
 
   if (style.straightFlush === 'first') {
-    // 同花顺优先识别
-    while (extractNaturalStraightFlush(state)) {
-      /* 继续提取 */
-    }
+    // 同花顺优先识别：先提纯自然同花顺，再用逢人配补齐缺口组成同花顺
+    exhaustStraightFlushes(state, skipRanks);
     extractJokerBomb(state);
   } else {
     // 炸弹最多方案：先让同点数炸弹吃掉牌，再从剩余牌里找同花顺
@@ -1014,22 +1146,21 @@ function runMode(
   if (style.bombsFirst) {
     extractNaturalBombs(state);
     if (style.straightFlush !== 'first') {
-      while (extractNaturalStraightFlush(state)) {
-        /* 继续提取 */
-      }
+      exhaustStraightFlushes(state, skipRanks);
     }
     exhaustNaturalSequences(state, style.sequenceOrder, skipRanks);
   } else {
     exhaustNaturalSequences(state, style.sequenceOrder, skipRanks);
     extractNaturalBombs(state);
     if (style.straightFlush !== 'first') {
-      while (extractNaturalStraightFlush(state)) {
-        /* 继续提取 */
-      }
+      exhaustStraightFlushes(state, skipRanks);
     }
   }
 
   if (style.wildSequences) exhaustWildSequences(state, style.sequenceOrder, skipRanks);
+
+  // 【炸弹/同花顺优先】剩余的所有非炸弹散牌按“手数最少”做二次理牌
+  if (style.refineLeftovers) refineLeftoversWithMinimalPlan(state);
 
   groupLeftovers(state);
 
@@ -1369,16 +1500,72 @@ export function decomposeHand(hand: readonly Card[], level: Level): HandDecompos
 }
 
 // ---------------------------------------------------------------------------
-// 智能还贡：选出“拆掉后不破坏顺子 / 炸弹 / 连对的最孤立 ≤10 废牌”
+// 智能还贡 / 双贡优先挑牌：
+//   - 还贡：试算每张合法候选牌还出后的整手估值，选“破坏最小、且保留顺子中枢”的废牌；
+//   - 优先挑牌：把两张候选还牌分别试加入自己手牌，按整体估值挑“最能补全牌型”的那张。
 // ---------------------------------------------------------------------------
 
+/** 序列点数：2 → 2 … K → 13，A → 14；王不参与连续牌型，返回 null */
+function sequenceValueOf(rank: Rank): number | null {
+  if (isJokerRank(rank)) return null;
+  return naturalValue(rank);
+}
+
+/**
+ * 顺子中枢度：还出某张牌后，手中与该点数相邻（距离 1 / 2）的序列点数越多，
+ * 说明它越靠近顺子 / 连对 / 钢板的中枢，越应该保留（A 同时可作 1 与 14）。
+ * 顺子两端的牌中枢度最低，最优先作为废牌还出。
+ */
+function sequenceHubScore(remaining: readonly Card[], rank: Rank): number {
+  const own = sequenceValueOf(rank);
+  if (own === null) return 0;
+  const values = new Set<number>();
+  for (const card of remaining) {
+    const value = sequenceValueOf(card.rank);
+    if (value !== null) values.add(value);
+  }
+  const hasSequenceValue = (value: number): boolean => {
+    if (value < 1) return false;
+    if (value === 1) return values.has(14);
+    return values.has(value);
+  };
+  let score = 0;
+  for (const distance of [1, 2]) {
+    if (hasSequenceValue(own - distance)) score += 1;
+    if (hasSequenceValue(own + distance)) score += 1;
+  }
+  return score;
+}
+
+function compareNumericKeys(a: readonly number[], b: readonly number[]): number {
+  const length = Math.min(a.length, b.length);
+  for (let index = 0; index < length; index += 1) {
+    const diff = a[index] - b[index];
+    if (diff !== 0) return diff;
+  }
+  return a.length - b.length;
+}
+
+function preferCardId(aId: string, bId: string): number {
+  if (aId === bId) return 0;
+  return aId < bId ? -1 : 1;
+}
+
+/**
+ * 智能还贡：对每个合法的 ≤10 候选牌试算“还掉它之后整手牌的最优拆解”，依次比较：
+ *   1. 是否拆掉炸弹 / 同花顺 / 顺子 / 连对 / 钢板（不破坏结构优先）；
+ *   2. 炸弹价值损失（越小越好）；
+ *   3. 剩余手数（越少越好：对整手结构破坏最小）；
+ *   4. 顺子中枢度（越低越好：优先还掉不在顺子中枢上的孤立废牌）；
+ *   5. 有效点数（越小越好）、牌 id（稳定排序）。
+ */
 export function chooseSmartReturnCard(hand: readonly Card[], level: Level): Card | null {
   const pool = returnableCards(hand, level);
   if (pool.length === 0) return null;
   const base = decomposeHand(hand, level);
 
   let bestCard: Card | null = null;
-  let bestKey: readonly [number, number, number, number, string] | null = null;
+  let bestKey: readonly number[] | null = null;
 
   for (const card of pool) {
     const remaining = hand.filter((item) => item.id !== card.id);
@@ -1393,14 +1580,16 @@ export function chooseSmartReturnCard(hand: readonly Card[], level: Level): Card
         ? 1
         : 0;
     const bombValueLoss = Math.max(0, base.bombValue - after.bombValue);
-    const key: readonly [number, number, number, number, string] = [
+    const hub = sequenceHubScore(remaining, card.rank);
+    const key: readonly number[] = [
       breaksStructure,
       bombValueLoss,
       after.handCount,
+      hub,
       effectiveRankValue(card.rank, level),
-      card.id,
     ];
-    if (!bestKey || compareKeys(key, bestKey) < 0) {
+    const diff = bestKey ? compareNumericKeys(key, bestKey) : -1;
+    if (!bestKey || diff < 0 || (diff === 0 && bestCard && preferCardId(card.id, bestCard.id) < 0)) {
       bestCard = card;
       bestKey = key;
     }
@@ -1408,17 +1597,39 @@ export function chooseSmartReturnCard(hand: readonly Card[], level: Level): Card
   return bestCard;
 }
 
-function compareKeys(
-  a: readonly [number, number, number, number, string],
-  b: readonly [number, number, number, number, string],
-): number {
-  for (let index = 0; index < 4; index += 1) {
-    const diff = (a[index] as number) - (b[index] as number);
-    if (diff !== 0) return diff;
+/**
+ * 智能优先挑牌（双贡进贡大牌者）：把两张候选还牌分别试加入自己的手牌，
+ * 调用 HandDecomposer（decomposeHand）计算整手牌整体估值，依次比较：
+ *   1. 总出牌手数下降最多（补全顺子 / 连对 / 钢板 / 三带二等成手牌型）；
+ *   2. 炸弹价值提升最大（补全炸弹 / 同花顺）；
+ *   3. 有效点数更大（同等结构下拿更大的还牌）；
+ *   4. 牌 id（稳定排序）。
+ */
+export function chooseSmartPriorityCard(
+  options: readonly Card[],
+  level: Level,
+  hand: readonly Card[] = [],
+): Card {
+  if (options.length === 0) throw new Error('优先挑牌异常：没有可挑选的还牌');
+  const base = decomposeHand(hand, level);
+
+  let bestCard = options[0];
+  let bestKey: readonly number[] | null = null;
+  for (const card of options) {
+    const after = decomposeHand([...hand, card], level);
+    const handCountDelta = after.handCount - base.handCount;
+    const bombValueGain = after.bombValue - base.bombValue;
+    const key: readonly number[] = [
+      handCountDelta,
+      -bombValueGain,
+      -effectiveRankValue(card.rank, level),
+    ];
+    const diff = bestKey ? compareNumericKeys(key, bestKey) : -1;
+    if (!bestKey || diff < 0 || (diff === 0 && preferCardId(card.id, bestCard.id) < 0)) {
+      bestCard = card;
+      bestKey = key;
+    }
   }
-  const aId = a[4] as string;
-  const bId = b[4] as string;
-  if (aId === bId) return 0;
-  return aId < bId ? -1 : 1;
+  return bestCard;
 }
 
