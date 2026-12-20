@@ -21,10 +21,21 @@ import {
   selectTributeFlowCard,
 } from './core/TributeFlow';
 import type { TributeFlowState } from './core/TributeFlow';
-import { decomposeHandVariants } from './core/ai/HandDecomposer';
+import { chooseSmartPriorityCard, decomposeHandVariants } from './core/ai/HandDecomposer';
 import type { DecomposedGroup, HandDecomposition } from './core/ai/HandDecomposer';
-import { GuanDanAI, chooseSmartPriorityCard, chooseSmartReturnCard } from './core/ai';
-import type { AIDifficulty } from './core/ai';
+import {
+  legalActions,
+  observeRound,
+  observeTributeChoice,
+  returnCardOptions,
+} from './core/ai_v2/adapter';
+import { loadAIConfig } from './core/ai_v2/config';
+import type { AIConfig } from './core/ai_v2/config';
+import { HeuristicAgent } from './core/ai_v2/decision';
+import { configForDifficulty, suggestedDelayMs } from './core/ai_v2/difficulty';
+import type { Difficulty } from './core/ai_v2/difficulty';
+import tunedRaw from './core/ai_v2/tunedParams.json?raw';
+import type { TributeChoiceStrategies } from './core/TributeManager';
 import { GameBoard } from './components/GameBoard';
 import type { SeatAction, TributeShowcaseData } from './components/GameBoard';
 import { PlayerHand } from './components/PlayerHand';
@@ -49,12 +60,62 @@ interface GameState {
   readonly processedEvents: number;
 }
 
-/** AI 行动延迟（毫秒）：让 AI 出牌更自然，避免瞬间刷屏 */
-const AI_DELAY_MS = 800;
 /** 进贡 / 还贡桌面展示时长（2.5 ~ 3 秒之间） */
 const CEREMONY_MS = 2800;
 const POSITION_TEXT = ['头游', '二游', '三游', '末游'];
 const HUMAN_SEAT: Seat = 'south';
+
+/** 三位 AI 玩家座位（南家为人类） */
+type AiSeat = 'north' | 'east' | 'west';
+const AI_SEATS: readonly AiSeat[] = ['north', 'east', 'west'];
+function isAiSeat(seat: Seat): seat is AiSeat {
+  return seat === 'north' || seat === 'east' || seat === 'west';
+}
+
+/** 默认调优参数（M6 调参结果 JSON，经 loadAIConfig 合并到默认 AIConfig） */
+const TUNED_BASE_CONFIG: AIConfig = loadAIConfig(tunedRaw) as AIConfig;
+
+/** 难度档配置：调优后的基础参数 + 第 7 节难度档覆盖（简单 / 普通 / 困难） */
+function aiConfigFor(difficulty: Difficulty): AIConfig {
+  return configForDifficulty(difficulty, TUNED_BASE_CONFIG) as AIConfig;
+}
+
+interface AiRoster {
+  readonly difficulty: Difficulty;
+  readonly round: GameRound;
+  readonly agents: Record<AiSeat, HeuristicAgent>;
+}
+
+/** 为某一局的三位 AI 创建 ai_v2 Agent（切换难度 / 新一局时重建，记牌状态互不串局） */
+function createAiRoster(round: GameRound, difficulty: Difficulty): AiRoster {
+  const config = aiConfigFor(difficulty);
+  const make = (seat: AiSeat): HeuristicAgent =>
+    new HeuristicAgent({ config, name: `ai_v2-${difficulty}-${seat}` });
+  const agents = {} as Record<AiSeat, HeuristicAgent>;
+  for (const seat of AI_SEATS) agents[seat] = make(seat);
+  return { difficulty, round, agents };
+}
+
+/**
+ * 进还贡阶段 AI 策略：
+ * - 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置，经 adapter 构造的只读 Observation 决策）；
+ * - 双贡优先挑牌保持原有智能挑牌策略（chooseSmartPriorityCard）不变。
+ */
+function createTributeStrategy(difficulty: Difficulty): TributeChoiceStrategies {
+  return {
+    chooseReturnCard: (returnHand, returnLevel) => {
+      const options = returnCardOptions(returnHand, returnLevel);
+      if (options.length === 0) return null;
+      const observation = observeTributeChoice(returnHand, returnLevel, 'north');
+      const agent = new HeuristicAgent({
+        config: aiConfigFor(difficulty),
+        name: `ai_v2-${difficulty}-return`,
+      });
+      return agent.chooseReturn(observation, options);
+    },
+    choosePriorityCard: chooseSmartPriorityCard,
+  };
+}
 
 function freshActivities(): Record<Seat, SeatAction> {
   return {
@@ -205,15 +266,9 @@ function computeHint(
 export default function App() {
   const [game, setGame] = useState<GameState | null>(() => startFirstRound(1, '2'));
   const gameRef = useRef<GameState | null>(game);
-  const [difficulty, setDifficulty] = useState<AIDifficulty>('medium');
-  const agentsRef = useRef<Partial<Record<Seat, GuanDanAI>> | null>(null);
-  if (agentsRef.current === null) {
-    agentsRef.current = {
-      north: new GuanDanAI('north', 'medium'),
-      east: new GuanDanAI('east', 'medium'),
-      west: new GuanDanAI('west', 'medium'),
-    };
-  }
+  const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  /** ai_v2 三档 AI 花名册：按「难度 + 当前 GameRound 实例」缓存（新一局 / 切难度时重建记牌状态） */
+  const rosterRef = useRef<AiRoster | null>(null);
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set<string>());
   /** 智能理牌分组视图中被锁定的牌组：切换方案时保持原封不动，仅对剩余手牌重新理牌 */
@@ -240,35 +295,61 @@ export default function App() {
     setGame(next);
   }
 
-  // 轮到 AI 时延迟 0.8 秒自动行动（进贡 / 还贡展示期间暂停，展示结束后再正式进入首轮出牌；
-  // 监控 / 观战点击【暂停】时冻结定时器，继续后重新计时恢复出牌）
+  // 轮到 AI 时按 ai_v2 `suggestedDelayMs(difficulty, rng)` 的思考节拍自动行动
+  // （进贡 / 还贡展示期间暂停，展示结束后再正式进入首轮出牌；
+  //  监控 / 观战点击【暂停】时冻结定时器，继续后重新计时恢复出牌）。
+  // 防作弊隔离：AI 只读取 adapter 的 observeRound 生成的只读 Observation 与 legalActions 合法集合。
   useEffect(() => {
     if (!game || game.result || ceremony || paused) return;
     const turn = game.round.currentTurn;
-    if (turn === HUMAN_SEAT) return;
+    if (!isAiSeat(turn)) return;
 
+    const delayMs = suggestedDelayMs(difficulty, Math.random);
     const timer = window.setTimeout(() => {
       const latest = gameRef.current;
       if (!latest || latest.result) return;
       if (latest.round.currentTurn !== turn) return;
-      const agent = agentsRef.current?.[turn];
-      if (!agent) return;
-      agent.setDifficulty(difficulty);
+      const cachedRoster = rosterRef.current;
+      const roster =
+        cachedRoster && cachedRoster.difficulty === difficulty && cachedRoster.round === latest.round
+          ? cachedRoster
+          : createAiRoster(latest.round, difficulty);
+      rosterRef.current = roster;
+      const agent = roster.agents[turn];
       const before = latest.round.events.length;
+      const observation = observeRound(latest.round, turn);
+      const legal = legalActions(observation);
+      let passed = false;
       try {
-        const decision = agent.takeTurn(latest.round);
-        const freshEvents = latest.round.events.slice(before);
-        const playEvent = freshEvents.find((event) => event.type === 'play');
-        if (playEvent && playEvent.type === 'play') {
-          playSound(playEvent.hand.bombTier > BOMB_TIER.NONE ? 'bomb' : 'play');
-        } else if (decision.type === 'pass') {
-          playSound('pass');
+        const action = agent.chooseAction(observation, legal.combos, legal.canPass);
+        if (action === 'pass') {
+          if (!legal.canPass) throw new Error('AI 在领出时返回 pass');
+          latest.round.pass(turn);
+          passed = true;
+        } else {
+          const validation = latest.round.validatePlay(turn, action.cards);
+          if (!validation.ok) throw new Error(`AI 动作未通过引擎校验：${validation.message}`);
+          latest.round.play(turn, action.cards);
         }
       } catch (error) {
         console.error('AI 行动异常：', error);
+        // 兜底：只用公开合法候选保证对局继续（不读取任何隐藏信息）
+        if (legal.canPass) {
+          latest.round.pass(turn);
+          passed = true;
+        } else if (legal.combos.length > 0) {
+          latest.round.play(turn, legal.combos[0].cards);
+        }
+      }
+      const freshEvents = latest.round.events.slice(before);
+      const playEvent = freshEvents.find((event) => event.type === 'play');
+      if (playEvent && playEvent.type === 'play') {
+        playSound(playEvent.hand.bombTier > BOMB_TIER.NONE ? 'bomb' : 'play');
+      } else if (passed) {
+        playSound('pass');
       }
       commit(advanceState(latest));
-    }, AI_DELAY_MS);
+    }, delayMs);
 
     return () => window.clearTimeout(timer);
   }, [game, difficulty, ceremony, paused]);
@@ -666,16 +747,9 @@ export default function App() {
       level: nextLevel,
       roundNumber,
       humanSeat: HUMAN_SEAT,
-      // 中 / 高级 AI 使用智能还贡 / 智能挑牌：
-      // 还贡——拆牌后结构破坏最小的孤立废牌（保留顺子中枢 / 炸弹 / 连对）；
-      // 挑牌——把两张还牌分别试加入手牌，挑最补牌型、手数下降最多的那张。
-      strategy:
-        difficulty !== 'novice'
-          ? {
-              chooseReturnCard: chooseSmartReturnCard,
-              choosePriorityCard: chooseSmartPriorityCard,
-            }
-          : undefined,
+      // AI 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置，经 adapter 只读 Observation 决策）；
+      // 双贡优先挑牌保持原有智能挑牌策略不变；人类手动还贡与桌面交接仪式展示流程不变。
+      strategy: createTributeStrategy(difficulty),
     });
     hintCursorRef.current = 0;
     setPaused(false);

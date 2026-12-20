@@ -6,8 +6,8 @@ import { seatLabel, sortHand, teamLabel, teamOf } from '../core/Deck';
 import { describeHand, formatLevelStatus } from '../core/GameRound';
 import type { TeamLevels } from '../core/GameRound';
 import type { TributeExchange } from '../core/TributeManager';
-import { AI_DIFFICULTIES, AI_DIFFICULTY_LABELS } from '../core/ai/types';
-import type { AIDifficulty } from '../core/ai/types';
+import { DIFFICULTIES, DIFFICULTY_LABELS } from '../core/ai_v2/difficulty';
+import type { Difficulty } from '../core/ai_v2/difficulty';
 import { decomposeHand, decomposeHandVariants } from '../core/ai/HandDecomposer';
 import type { HandDecomposition } from '../core/ai/HandDecomposer';
 import { CardComponent } from './CardComponent';
@@ -45,9 +45,9 @@ export interface GameBoardProps {
   /** 音效开关状态与切换回调 */
   soundOn: boolean;
   onToggleSound: () => void;
-  /** AI 难度（初级 / 中级 / 高级），支持随时切换并在后续出牌中生效 */
-  difficulty: AIDifficulty;
-  onDifficultyChange: (difficulty: AIDifficulty) => void;
+  /** AI 难度（简单 / 普通 / 困难），支持随时切换并在后续出牌中生效 */
+  difficulty: Difficulty;
+  onDifficultyChange: (difficulty: Difficulty) => void;
   /** 可切换的推荐理牌方案数量（1 ~ 5） */
   planCount: number;
   onPlanCountChange: (count: number) => void;
@@ -364,11 +364,11 @@ export function GameBoard({
               className="settings-select"
               value={difficulty}
               aria-label="AI 难度"
-              onChange={(event) => onDifficultyChange(event.target.value as AIDifficulty)}
+              onChange={(event) => onDifficultyChange(event.target.value as Difficulty)}
             >
-              {AI_DIFFICULTIES.map((item) => (
+              {DIFFICULTIES.map((item) => (
                 <option key={item} value={item}>
-                  {AI_DIFFICULTY_LABELS[item]}
+                  {DIFFICULTY_LABELS[item]}
                 </option>
               ))}
             </select>

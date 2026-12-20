@@ -4,7 +4,9 @@ import { evaluate } from '../CardEvaluator';
 import { GameRound } from '../GameRound';
 import type { RoundEvent } from '../GameRound';
 import { dealCards, mulberry32 } from '../Deck';
-import { BasicBot } from '../BasicBot';
+import type { Seat } from '../Deck';
+import { legalActions, observeRound } from '../ai_v2/adapter';
+import { HeuristicAgent } from '../ai_v2/decision';
 import {
   computeRemainingCards,
   playedCardsFromEvents,
@@ -113,8 +115,20 @@ describe('CardCounter：合规记牌器统计', () => {
       hands: deal.hands,
       firstLead: deal.markedCardOwner,
     });
-    const bot = new BasicBot();
-    for (let i = 0; i < 18 && !round.isFinished; i += 1) bot.takeTurn(round);
+    const agents = new Map<Seat, HeuristicAgent>();
+    for (let i = 0; i < 18 && !round.isFinished; i += 1) {
+      const seat = round.currentTurn;
+      let agent = agents.get(seat);
+      if (!agent) {
+        agent = new HeuristicAgent();
+        agents.set(seat, agent);
+      }
+      const observation = observeRound(round, seat);
+      const legal = legalActions(observation);
+      const action = agent.chooseAction(observation, legal.combos, legal.canPass);
+      if (action === 'pass') round.pass(seat);
+      else round.play(seat, action.cards);
+    }
 
     const playedCards = playedCardsFromEvents(round.events);
     const ownHand = round.handOf('south');

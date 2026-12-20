@@ -22,17 +22,27 @@ import {
   selectTributeCard,
 } from '../GameRound';
 import type { RoundResult, TributeInfo } from '../GameRound';
-import { BasicBot } from '../BasicBot';
+import { legalActions, observeRound } from '../ai_v2/adapter';
+import { HeuristicAgent } from '../ai_v2/decision';
 
-const BOT = new BasicBot();
-
-/** 用 BasicBot 一直行动直到本局结束，返回行动次数 */
+/** 用 ai_v2 HeuristicAgent（只经 adapter 的只读 Observation 决策）一直行动直到本局结束 */
 function simulate(round: GameRound): number {
+  const agents = new Map<Seat, HeuristicAgent>();
   let actions = 0;
   while (!round.isFinished) {
     actions += 1;
     if (actions > 2000) throw new Error('仿真异常：超过 2000 次行动仍未结束本局');
-    BOT.takeTurn(round);
+    const seat = round.currentTurn;
+    let agent = agents.get(seat);
+    if (!agent) {
+      agent = new HeuristicAgent();
+      agents.set(seat, agent);
+    }
+    const observation = observeRound(round, seat);
+    const legal = legalActions(observation);
+    const action = agent.chooseAction(observation, legal.combos, legal.canPass);
+    if (action === 'pass') round.pass(seat);
+    else round.play(seat, action.cards);
   }
   return actions;
 }
@@ -106,7 +116,7 @@ function checkInvariants(round: GameRound, level: Level): RoundResult {
   return result;
 }
 
-describe('完整单局仿真（4 人 BasicBot 自动对战）', () => {
+describe('完整单局仿真（4 人 ai_v2 自动对战）', () => {
   it('首局：发牌 27 张 → 领出 → 压牌 / Pass / 接风 → 决出名次与升级', () => {
     const level: Level = '2';
     const deal = dealCards(level, mulberry32(20260214));
@@ -200,7 +210,7 @@ describe('完整单局仿真（4 人 BasicBot 自动对战）', () => {
         `接风共 ${stats.jiefeng} 次；平均每局行动 ${(stats.actions / 30).toFixed(1)} 次`,
     );
     expect(stats.doubleDown + stats.oneThree + stats.oneFour).toBe(30);
-  });
+  }, 30_000);
 });
 
 /** 根据上一局结算结果与新发手牌，构造下一局的进贡信息（本仿真不抗贡） */
