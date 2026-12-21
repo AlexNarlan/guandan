@@ -88,9 +88,11 @@ function cardIndexFromTarget(target: EventTarget | Element | null): number | nul
 
 /**
  * 底部玩家手牌区：
- * - 顶部贴紧一条紧凑横向工具条：南家名号 / 余牌张数 + 选牌提示 + 【提示】【智能理牌】【不出】【出牌】
+ * - 顶部贴紧一条紧凑横向工具条：你 · 余牌张数 + 选牌提示 + 【智能理牌】【提示】【不出】【出牌】
+ *   （【智能理牌】在最左侧，【提示】在其右侧，按钮间距放宽防误触）
  * - 手牌横向紧凑叠放（CSS 负边距），点击选中 / 取消多选，选中的牌向上浮起
- * - 智能理牌分组视图按分组展示，组间留白并在组下方标注极简标签（点击标签一键全选整组）；
+ * - 智能理牌分组视图按分组展示，组间仅保留约 3 倍单牌步长的自然堆叠边界，
+ *   省下的横向宽度让给牌面尺寸，并在组下方标注极简标签（点击标签一键全选整组）；
  *   标签旁有紧凑锁头按钮：锁定后该组固定排在最左，切换方案时保持不动
  * - 支持电脑鼠标左键拖拽 / iPhone 触屏滑动横向划过多张牌连续选中或取消选中
  *   （Pointer Events + elementFromPoint 读取 data-card-index；轻点仍走原有的单点 / 智能选牌逻辑）
@@ -371,11 +373,19 @@ export function PlayerHand({
   return (
     <div className="player-hand">
       <div className="player-hand__bar">
-        <span className="player-hand__you" title="南家 · 你（南北队）">
-          南家 · 你 · 余 <strong>{cards.length}</strong> 张
+        <span className="player-hand__you" title="你 · 当前手牌张数">
+          你 · 余 <strong>{cards.length}</strong> 张
         </span>
         <span className={`player-hand__hint player-hand__hint--${hintTone}`}>{hint}</span>
         <div className="player-hand__actions">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onSort}
+            title="智能理牌：按大小排序 → 各策略方案循环切换（按钮上显示当前策略名与方案序号）"
+          >
+            {sortLabel}
+          </button>
           <button
             type="button"
             className="btn btn--ghost"
@@ -384,14 +394,6 @@ export function PlayerHand({
             title="智能提示：优先推荐孤立单张 / 对子或低代价组合，不为了出单张拆散同花顺 / 炸弹 / 钢板 / 三连对（连续点击可切换）"
           >
             提示
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost"
-            onClick={onSort}
-            title="智能理牌：按大小排序 → 各策略方案循环切换（按钮上显示当前策略名与方案序号）"
-          >
-            {sortLabel}
           </button>
           <button type="button" className="btn btn--ghost" onClick={onPass} disabled={!canPass}>
             不出

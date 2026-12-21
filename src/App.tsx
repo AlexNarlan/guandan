@@ -1114,15 +1114,9 @@ function ResultOverlay({ result, onNextRound, onRestart }: ResultOverlayProps) {
             +{result.upgrade} 级（{result.winnerLevelBefore} → {result.nextLevel}）
           </strong>
         </div>
-        <div className="result-panel__next">
-          {result.passedA
-            ? '成功过 A · 赢得整场大胜利！'
-            : `下一局全桌主牌：打 ${result.nextLevel}`}
+        <div className="result-panel__tribute">
+          {result.passedA ? '成功过 A · 赢得整场大胜利！' : tributeNote}
         </div>
-        <div className="result-panel__levels">
-          {formatLevelStatus(result.teamLevelsAfter, result.nextLevel)}
-        </div>
-        <div className="result-panel__tribute">{tributeNote}</div>
 
         <div className="result-panel__actions">
           {result.passedA ? (

@@ -2,11 +2,12 @@
  * 手牌自适应排版计算（纯函数，供 PlayerHand 与单元测试复用）
  *
  * 目标：无论平铺还是智能理牌分组视图，27 张牌 + 所有分组标签都 100% 完整呈现在
- * 容器实际可用宽度内，绝不出现横向滚动条：
- * 1. 先按舒适宽度（卡牌 92px、露出步长 ≤52px、分组间距 6~18px）尝试；
- * 2. 放不下时先收窄重叠步长（更紧凑叠放）；
- * 3. 步长收到下限后按比例缩小卡牌显示宽度（整体等比缩放牌面）；
- * 4. 最后兜底整体等比缩放，保证总宽度永不超过容器宽度。
+ * 容器实际可用宽度内，绝不出现横向滚动条；并把省下来的横向宽度优先让给牌面尺寸（scale）：
+ * 1. 分组视图的「组间边界推进」按组内单牌步长的 GROUP_STEP_MULTIPLIER（3）倍计：
+ *    组间自然适度堆叠（gap = 3×step − cardWidth，可为负），不再留出巨大空隙；
+ * 2. 先尝试最大牌宽；宽度有富余时把露出步长放宽到 PREFERRED_STEP 为止；
+ * 3. 宽度紧张时优先保住牌面宽度，只把露出步长压到 COMPACT_STEP_FLOOR；
+ * 4. 极窄屏再按比例缩小牌面宽度 / 兜底等比缩放，保证总宽永不超过容器宽度。
  */
 
 /** 大号手牌基准尺寸，与 App.css 的 .card--lg 一致 */
@@ -15,10 +16,16 @@ export const BASE_HAND_CARD_HEIGHT = 130;
 
 /** 常规叠放时每张牌偏好的露出宽度 */
 export const PREFERRED_STEP = 52;
-/** 最小露出宽度（再小就优先缩牌面宽度而不是继续压扁） */
+/** 最小露出宽度（牌面宽度与步长同时紧张时优先保住牌面宽度） */
 export const MIN_STEP = 16;
+/** 宽度紧张时仍可接受的最小露出步长（低于此值才考虑缩小牌面宽度） */
+const COMPACT_STEP_FLOOR = 10;
+/** 极窄屏兜底的最小露出步长 */
+const MIN_STEP_FLOOR = 4;
 /** 极端情况下允许的最小牌面宽度 */
 export const MIN_CARD_WIDTH = 24;
+/** 组间边界推进 = GROUP_STEP_MULTIPLIER × 组内单牌步长（约 3 倍，允许组间自然堆叠） */
+export const GROUP_STEP_MULTIPLIER = 3;
 
 export interface HandLayout {
   /** 每张牌的显示宽度（已包含缩放） */
@@ -27,7 +34,7 @@ export interface HandLayout {
   readonly cardHeight: number;
   /** 相邻两张牌露出的宽度 */
   readonly step: number;
-  /** 牌组之间的间距 */
+  /** 牌组之间的间距（= 3×step − cardWidth；负值表示组间自然堆叠） */
   readonly gap: number;
   /** 牌面缩放比例（相对 92 × 130） */
   readonly scale: number;
@@ -41,31 +48,52 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+/** 组间间距：组间边界推进固定为组内 step 的 GROUP_STEP_MULTIPLIER 倍（可产生组间堆叠） */
+function groupGapFor(cardWidth: number, step: number, groupCount: number): number {
+  return groupCount > 1 ? GROUP_STEP_MULTIPLIER * step - cardWidth : 0;
+}
+
+/** 总宽 = 首张牌 + 各步长推进（组内 step、组间 3×step），与分组渲染的 CSS 边距严格等价 */
+function layoutTotal(
+  cardWidth: number,
+  step: number,
+  groupCount: number,
+  totalCards: number,
+): { gap: number; total: number } {
+  const gap = groupGapFor(cardWidth, step, groupCount);
+  const total =
+    groupCount * cardWidth + (totalCards - groupCount) * step + (groupCount - 1) * gap;
+  return { gap, total };
+}
+
 function makeLayout(
   cardWidth: number,
   step: number,
-  gap: number,
   groupCount: number,
   totalCards: number,
   availableWidth: number,
 ): HandLayout {
-  let cw = Math.max(8, cardWidth);
-  let st = Math.max(3, Math.min(cw, step));
-  let gp = Math.max(0, gap);
-  let total = groupCount * cw + (totalCards - groupCount) * st + (groupCount - 1) * gp;
+  let cw = Math.max(8, Math.floor(cardWidth));
+  let st = Math.max(3, Math.min(cw, Math.floor(step)));
+  let { gap, total } = layoutTotal(cw, st, groupCount, totalCards);
 
-  // 兜底：整数取整后仍超出容器时，整体等比缩小，绝不产生横向滚动
+  // 兜底：整数取整后仍超出容器时整体等比缩小，绝不产生横向滚动
   if (total > availableWidth) {
     const factor = availableWidth / total;
     cw = Math.max(8, Math.floor(cw * factor));
-    st = Math.max(3, Math.floor(st * factor));
-    gp = gp > 0 ? Math.max(2, Math.floor(gp * factor)) : 0;
-    total = groupCount * cw + (totalCards - groupCount) * st + (groupCount - 1) * gp;
+    st = Math.max(3, Math.min(cw, Math.floor(st * factor)));
+    ({ gap, total } = layoutTotal(cw, st, groupCount, totalCards));
     if (total > availableWidth) {
-      const excess = total - availableWidth;
-      cw = Math.max(8, cw - Math.ceil(excess / groupCount) - 1);
-      st = Math.min(st, cw);
-      total = groupCount * cw + (totalCards - groupCount) * st + (groupCount - 1) * gp;
+      const stepUnits = totalCards - groupCount + (groupCount - 1) * GROUP_STEP_MULTIPLIER;
+      if (stepUnits > 0) {
+        st = Math.max(3, Math.min(cw, Math.floor((availableWidth - cw) / stepUnits)));
+        ({ gap, total } = layoutTotal(cw, st, groupCount, totalCards));
+      }
+      if (total > availableWidth) {
+        cw = Math.max(8, cw - (total - availableWidth));
+        st = Math.min(st, cw);
+        ({ gap, total } = layoutTotal(cw, st, groupCount, totalCards));
+      }
     }
   }
 
@@ -74,7 +102,7 @@ function makeLayout(
     cardWidth: cw,
     cardHeight: Math.round(BASE_HAND_CARD_HEIGHT * scale),
     step: st,
-    gap: gp,
+    gap,
     scale,
     overlap: st - cw,
     totalWidth: total,
@@ -109,41 +137,34 @@ export function computeHandLayout(
     };
   }
   const g = clamp(Math.floor(groupCount) || 1, 1, n);
-  let gap = g > 1 ? clamp(Math.round(width * 0.015), 6, 18) : 0;
-
-  // 每张牌独立成组（或只有 1 张牌）：按组数均分宽度
-  if (n <= g) {
-    let cardWidth = Math.floor((width - (g - 1) * gap) / g);
-    if (cardWidth < MIN_CARD_WIDTH) {
-      gap = g > 1 ? 4 : 0;
-      cardWidth = Math.floor((width - (g - 1) * gap) / g);
-    }
-    cardWidth = clamp(cardWidth, 8, maxWidth);
-    return makeLayout(cardWidth, cardWidth, gap, g, n, width);
-  }
+  // 总「步长单位」：组内相邻 (n-g) 个 step + 组间 (g-1) 个 3×step
+  const stepUnits = n - g + (g - 1) * GROUP_STEP_MULTIPLIER;
 
   let cardWidth = maxWidth;
-  let step = Math.floor((width - (g - 1) * gap - g * cardWidth) / (n - g));
-
-  if (step > PREFERRED_STEP) {
-    // 牌不多：保持舒适露出宽度，整体居中显示
-    step = PREFERRED_STEP;
-  } else if (step < MIN_STEP) {
-    // 放不下：先把露出步长收到下限，再按比例缩小牌面宽度
-    step = MIN_STEP;
-    cardWidth = Math.floor((width - (g - 1) * gap - (n - g) * step) / g);
-    if (cardWidth < MIN_CARD_WIDTH + 12) {
-      // 更窄的屏幕：进一步收窄露出宽度以保住牌面可读性
-      step = 12;
-      cardWidth = Math.floor((width - (g - 1) * gap - (n - g) * step) / g);
-    }
-    if (cardWidth < MIN_CARD_WIDTH && g > 1) {
-      gap = 4;
-      cardWidth = Math.floor((width - (g - 1) * gap - (n - g) * step) / g);
+  let step: number;
+  if (stepUnits <= 0) {
+    // 单张手牌：直接按最大牌宽铺放
+    step = cardWidth;
+  } else {
+    const comfortableStep = Math.floor((width - cardWidth) / stepUnits);
+    if (comfortableStep >= MIN_STEP) {
+      // 宽度富余：牌面保持最大，露出步长最多放宽到 PREFERRED_STEP（整体居中显示）
+      step = Math.min(comfortableStep, PREFERRED_STEP);
+    } else if (comfortableStep >= COMPACT_STEP_FLOOR) {
+      // 宽度紧张：优先保住牌面尺寸（scale），只收窄露出步长
+      step = comfortableStep;
+    } else {
+      // 极窄屏：退到紧凑步长下限并适度缩小牌面宽度
+      step = COMPACT_STEP_FLOOR;
+      cardWidth = clamp(width - step * stepUnits, MIN_CARD_WIDTH, maxWidth);
+      if (width - step * stepUnits < MIN_CARD_WIDTH) {
+        step = MIN_STEP_FLOOR;
+        cardWidth = clamp(width - step * stepUnits, MIN_CARD_WIDTH, maxWidth);
+      }
     }
   }
 
-  cardWidth = clamp(cardWidth, MIN_CARD_WIDTH, maxWidth);
-  step = clamp(step, 4, cardWidth);
-  return makeLayout(cardWidth, step, gap, g, n, width);
+  cardWidth = clamp(cardWidth, 8, maxWidth);
+  step = clamp(step, 3, cardWidth);
+  return makeLayout(cardWidth, step, g, n, width);
 }

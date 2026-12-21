@@ -3,6 +3,7 @@ import {
   BASE_HAND_CARD_HEIGHT,
   BASE_HAND_CARD_WIDTH,
   computeHandLayout,
+  GROUP_STEP_MULTIPLIER,
   PREFERRED_STEP,
 } from './handLayout';
 
@@ -60,5 +61,38 @@ describe('computeHandLayout：手牌自适应排版（分组视图不横向溢�
     );
     expect(compact.totalWidth).toBeLessThanOrEqual(844);
     expect(compact.overlap).toBe(compact.step - compact.cardWidth);
+  });
+
+  it('分组视图：组间边界推进 ≈ 组内步长的 3 倍（自然堆叠，不留巨大空隙）', () => {
+    const landscape = computeHandLayout(844, 27, 8, 66);
+    // 组间间距 gap = 3 × step − cardWidth（允许为负 → 组间自然堆叠）
+    expect(landscape.gap).toBe(GROUP_STEP_MULTIPLIER * landscape.step - landscape.cardWidth);
+    expect(landscape.totalWidth).toBeLessThanOrEqual(844);
+    // 省下的横向宽度让给牌面：手机横屏直接顶到 66px 上限（重构前约 55px）
+    expect(landscape.cardWidth).toBe(66);
+
+    const desktop = computeHandLayout(1166, 27, 8);
+    expect(desktop.gap).toBe(GROUP_STEP_MULTIPLIER * desktop.step - desktop.cardWidth);
+    expect(desktop.cardWidth).toBe(BASE_HAND_CARD_WIDTH);
+  });
+
+  it('平铺视图（1 组）无组间间距，步长按宽度自适应并封顶于偏好步长', () => {
+    const wide = computeHandLayout(1200, 5, 1);
+    expect(wide.gap).toBe(0);
+    expect(wide.step).toBe(PREFERRED_STEP);
+    expect(wide.cardWidth).toBe(BASE_HAND_CARD_WIDTH);
+
+    const dense = computeHandLayout(1200, 27, 1);
+    expect(dense.gap).toBe(0);
+    expect(dense.step).toBeLessThanOrEqual(PREFERRED_STEP);
+    expect(dense.cardWidth).toBe(BASE_HAND_CARD_WIDTH);
+    expect(dense.totalWidth).toBeLessThanOrEqual(1200);
+  });
+
+  it('组数等于牌数（每张牌独立成组）仍不横向溢出且组间距离受限', () => {
+    const singles = computeHandLayout(836, 27, 27);
+    expect(singles.totalWidth).toBeLessThanOrEqual(836);
+    expect(singles.cardWidth).toBeGreaterThanOrEqual(8);
+    expect(singles.gap).toBe(GROUP_STEP_MULTIPLIER * singles.step - singles.cardWidth);
   });
 });

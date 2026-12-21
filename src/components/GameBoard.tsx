@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Card, EvaluatedHand, Level } from '../core/types';
 import type { Seat } from '../core/Deck';
-import { seatLabel, sortHand, teamLabel, teamOf } from '../core/Deck';
+import { seatLabel, sortHand } from '../core/Deck';
 import { describeHand, formatLevelStatus } from '../core/GameRound';
 import type { TeamLevels } from '../core/GameRound';
 import type { TributeExchange } from '../core/TributeManager';
@@ -83,13 +83,6 @@ export interface GameBoardProps {
   /** 底部人类玩家手牌区（PlayerHand） */
   children: ReactNode;
 }
-
-const SEAT_NAMES: Record<Seat, string> = {
-  north: '北家 · AI',
-  east: '东家 · AI',
-  south: '南家 · 你',
-  west: '西家 · AI',
-};
 
 /** 出牌人指示箭头（指向牌桌中央） */
 const SEAT_ARROWS: Record<Seat, string> = { north: '▼', east: '◀', south: '▲', west: '▶' };
@@ -241,14 +234,10 @@ function SeatPanel({
         .join(' ')}
     >
       <div className="seat__head">
-        <span className="seat__avatar">{seatLabel(seat)}</span>
-        <div className="seat__info">
-          <div className="seat__name">{SEAT_NAMES[seat]}</div>
-          <div className="seat__meta">
-            {teamLabel(teamOf(seat))} · 余 {handCount} 张
-            {finishedPosition !== null ? ` · ${POSITION_LABELS[finishedPosition]}` : ''}
-          </div>
-        </div>
+        <span className="seat__line">
+          {isHuman ? '你' : 'AI'} · 余 {handCount} 张
+          {finishedPosition !== null ? ` · ${POSITION_LABELS[finishedPosition]}` : ''}
+        </span>
       </div>
       <div className="seat__activity">
         {activity.kind === 'play' ? (
@@ -337,16 +326,36 @@ export function GameBoard({
   };
   return (
     <div className="table-wrap">
-      <button
-        type="button"
-        className="corner-btn corner-btn--menu"
-        onClick={() => setSettingsOpen((open) => !open)}
-        aria-expanded={settingsOpen}
-        aria-label="掼蛋 · 菜单 / 设置"
-        title="掼蛋 · 菜单 / 设置"
-      >
-        <span aria-hidden="true">⚙</span> 掼蛋 · 设置 <span aria-hidden="true">▾</span>
-      </button>
+      {/* 左上角：菜单按钮 + 原中央两侧信息（队伍级数 / 局数与逢人配）横向收纳为紧凑胶囊徽章 */}
+      <div className="table-topleft">
+        <button
+          type="button"
+          className="corner-btn corner-btn--menu"
+          onClick={() => setSettingsOpen((open) => !open)}
+          aria-expanded={settingsOpen}
+          aria-label="掼蛋 · 菜单 / 设置"
+          title="掼蛋 · 菜单 / 设置"
+        >
+          <span aria-hidden="true">⚙</span> 掼蛋 · 设置 <span aria-hidden="true">▾</span>
+        </button>
+        <div className="table-topleft__badges" title={levelStatus} aria-label={levelStatus}>
+          <div className="table-topleft__group">
+            <span className="level-badge level-badge--ns">
+              南北 打{teamLevels.northSouth}
+            </span>
+            <span className="level-badge level-badge--ew">
+              东西 打{teamLevels.eastWest}
+            </span>
+          </div>
+          <span className="table-topleft__spring" aria-hidden="true" />
+          <div className="table-topleft__group">
+            <span className="chip chip--level">
+              第{roundNumber}局 · 打{level}
+            </span>
+            <span className="chip chip--wild">逢人配 ♥{level}</span>
+          </div>
+        </div>
+      </div>
 
       {settingsOpen ? (
         <div className="settings-panel" role="dialog" aria-label="设置">
@@ -470,15 +479,6 @@ export function GameBoard({
         })}
 
         <div className="table-center">
-          <div className="table-center__levels" title={levelStatus} aria-label={levelStatus}>
-            <span className="level-badge level-badge--ns">
-              南北 打{teamLevels.northSouth}
-            </span>
-            <span className="level-badge level-badge--ew">
-              东西 打{teamLevels.eastWest}
-            </span>
-          </div>
-
           <div className="table-center__stage">
           {!tributePanel && !showcase && (monitorMode || spectating) ? (
             <div className="table-center__controls" role="group" aria-label="监控 / 观战控制">
@@ -567,6 +567,11 @@ export function GameBoard({
             </div>
           )}
 
+          </div>
+        </div>
+
+        {/* 状态区独占牌桌网格底行：中间行内的舞台与东/西两家共享同一垂直中心线（十字对称） */}
+        <div className="table-center__status">
           {tributePanel ? null : (
             <div className="table-center__turn">
               当前出牌：<strong>{seatLabel(currentTurn)}</strong>
@@ -588,14 +593,6 @@ export function GameBoard({
 
           <div className="table-center__banner" title={banner}>
             {banner}
-          </div>
-          </div>
-
-          <div className="table-center__meta">
-            <span className="chip chip--level">
-              第 {roundNumber} 局 · 打 {level}
-            </span>
-            <span className="chip chip--wild">逢人配 ♥{level}</span>
           </div>
         </div>
       </div>

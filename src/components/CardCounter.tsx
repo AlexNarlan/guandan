@@ -28,8 +28,8 @@ function initialOpen(): boolean {
 /**
  * 合规【记牌器】浮窗（固定在页面右上角，可折叠）：
  * - 仅根据“已打出的明牌 + 我的的手牌”做减法统计外面未知的剩余张数；
- * - 展开后为紧凑 3 列 × 5 行网格（如 大王/小王/A/K/Q 一列），控制浮层宽高，
- *   不遮挡东家头像与中央出牌舞台；
+ * - 展开后为紧凑 4 列 × 4 行网格（每列行数更少，列间留白更通透），控制浮层宽高，
+ *   不遮挡中央出牌舞台；
  * - 重点高亮大王、小王、A、K 与当前级牌。
  */
 export function CardCounter({ level, playedCards, myHand }: CardCounterProps) {
