@@ -32,8 +32,15 @@ import {
 import { loadAIConfig } from './core/ai_v2/config';
 import type { AIConfig } from './core/ai_v2/config';
 import { HeuristicAgent } from './core/ai_v2/decision';
-import { configForDifficulty, suggestedDelayMs } from './core/ai_v2/difficulty';
-import type { Difficulty } from './core/ai_v2/difficulty';
+import {
+  configForDifficulty,
+  heuristicDifficultyOf,
+  suggestedDelayMs,
+} from './core/ai_v2/difficulty';
+import type { AiTier } from './core/ai_v2/difficulty';
+import type { Agent } from './core/ai_v2/types';
+import { DanZeroAgent } from './core/ai_danzero/DanZeroAgent';
+import { DanZeroModel } from './core/ai_danzero/DanZeroModel';
 import tunedRaw from './core/ai_v2/tunedParams.json?raw';
 import type { TributeChoiceStrategies } from './core/TributeManager';
 import { GameBoard } from './components/GameBoard';
@@ -76,41 +83,68 @@ function isAiSeat(seat: Seat): seat is AiSeat {
 /** 默认调优参数（M6 调参结果 JSON，经 loadAIConfig 合并到默认 AIConfig） */
 const TUNED_BASE_CONFIG: AIConfig = loadAIConfig(tunedRaw) as AIConfig;
 
-/** 难度档配置：调优后的基础参数 + 第 7 节难度档覆盖（简单 / 普通 / 困难） */
-function aiConfigFor(difficulty: Difficulty): AIConfig {
-  return configForDifficulty(difficulty, TUNED_BASE_CONFIG) as AIConfig;
+/** 难度档配置：调优后的基础参数 + 难度档覆盖（简单 / 普通 / 困难）；大师 DanZero 档沿用困难档配置 */
+function aiConfigFor(tier: AiTier): AIConfig {
+  return configForDifficulty(heuristicDifficultyOf(tier), TUNED_BASE_CONFIG) as AIConfig;
+}
+
+/**
+ * DanZero 权重异步加载（本地静态文件 public/models/danzero_weights.bin）：
+ * - 全页面共享同一个 Promise，三位大师 AI 与后续新局复用同一模型实例；
+ * - 加载失败时清空缓存，下次切换难度 / 重建花名册可重试，期间由启发式策略平滑回退。
+ */
+const DANZERO_MODEL_URL = `${import.meta.env.BASE_URL}models/danzero_weights.bin`;
+let danZeroModelPromise: Promise<DanZeroModel> | null = null;
+function loadDanZeroModel(): Promise<DanZeroModel> {
+  if (danZeroModelPromise === null) {
+    danZeroModelPromise = DanZeroModel.fromUrl(DANZERO_MODEL_URL).catch((error: unknown) => {
+      danZeroModelPromise = null;
+      throw error;
+    });
+  }
+  return danZeroModelPromise;
 }
 
 interface AiRoster {
-  readonly difficulty: Difficulty;
+  readonly tier: AiTier;
   readonly round: GameRound;
-  readonly agents: Record<AiSeat, HeuristicAgent>;
+  readonly agents: Record<AiSeat, Agent>;
 }
 
-/** 为某一局的三位 AI 创建 ai_v2 Agent（切换难度 / 新一局时重建，记牌状态互不串局） */
-function createAiRoster(round: GameRound, difficulty: Difficulty): AiRoster {
-  const config = aiConfigFor(difficulty);
-  const make = (seat: AiSeat): HeuristicAgent =>
-    new HeuristicAgent({ config, name: `ai_v2-${difficulty}-${seat}` });
-  const agents = {} as Record<AiSeat, HeuristicAgent>;
+/**
+ * 为某一局的三位 AI 创建 Agent（切换难度 / 新一局时重建，记牌状态互不串局）：
+ * - 简单 / 普通 / 困难：ai_v2 HeuristicAgent；
+ * - 大师 DanZero：DanZeroAgent（共享异步加载的模型；未就绪时回退困难档启发式，加载完自动接管）。
+ */
+function createAiRoster(round: GameRound, tier: AiTier): AiRoster {
+  const config = aiConfigFor(tier);
+  const make = (seat: AiSeat): Agent =>
+    tier === 'danzero'
+      ? new DanZeroAgent({ modelLoader: loadDanZeroModel, config, name: `danzero-${seat}` })
+      : new HeuristicAgent({
+          config,
+          name: `ai_v2-${heuristicDifficultyOf(tier)}-${seat}`,
+        });
+  const agents = {} as Record<AiSeat, Agent>;
   for (const seat of AI_SEATS) agents[seat] = make(seat);
-  return { difficulty, round, agents };
+  return { tier, round, agents };
 }
 
 /**
  * 进还贡阶段 AI 策略：
- * - 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置，经 adapter 构造的只读 Observation 决策）；
+ * - 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置；大师 DanZero 档沿用困难档配置，
+ *   经 adapter 构造的只读 Observation 决策）；
  * - 双贡优先挑牌保持原有智能挑牌策略（chooseSmartPriorityCard）不变。
  */
-function createTributeStrategy(difficulty: Difficulty): TributeChoiceStrategies {
+function createTributeStrategy(tier: AiTier): TributeChoiceStrategies {
   return {
     chooseReturnCard: (returnHand, returnLevel) => {
       const options = returnCardOptions(returnHand, returnLevel);
       if (options.length === 0) return null;
       const observation = observeTributeChoice(returnHand, returnLevel, 'north');
       const agent = new HeuristicAgent({
-        config: aiConfigFor(difficulty),
-        name: `ai_v2-${difficulty}-return`,
+        config: aiConfigFor(tier),
+        name: `ai_v2-${heuristicDifficultyOf(tier)}-return`,
       });
       return agent.chooseReturn(observation, options);
     },
@@ -267,8 +301,10 @@ function computeHint(
 export default function App() {
   const [game, setGame] = useState<GameState | null>(() => startFirstRound(1, '2'));
   const gameRef = useRef<GameState | null>(game);
-  const [difficulty, setDifficulty] = useState<Difficulty>('normal');
-  /** ai_v2 三档 AI 花名册：按「难度 + 当前 GameRound 实例」缓存（新一局 / 切难度时重建记牌状态） */
+  const [difficulty, setDifficulty] = useState<AiTier>('normal');
+  /** DanZero 模型是否已就绪：就绪前大师档由困难级启发式平滑回退，就绪后自动接管 */
+  const [danZeroReady, setDanZeroReady] = useState(false);
+  /** AI 花名册：按「难度档 + 当前 GameRound 实例」缓存（新一局 / 切难度时重建记牌状态） */
   const rosterRef = useRef<AiRoster | null>(null);
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set<string>());
@@ -310,14 +346,14 @@ export default function App() {
     const turn = game.round.currentTurn;
     if (!isAiSeat(turn)) return;
 
-    const delayMs = suggestedDelayMs(difficulty, Math.random);
+    const delayMs = suggestedDelayMs(heuristicDifficultyOf(difficulty), Math.random);
     const timer = window.setTimeout(() => {
       const latest = gameRef.current;
       if (!latest || latest.result) return;
       if (latest.round.currentTurn !== turn) return;
       const cachedRoster = rosterRef.current;
       const roster =
-        cachedRoster && cachedRoster.difficulty === difficulty && cachedRoster.round === latest.round
+        cachedRoster && cachedRoster.tier === difficulty && cachedRoster.round === latest.round
           ? cachedRoster
           : createAiRoster(latest.round, difficulty);
       rosterRef.current = roster;
@@ -359,6 +395,22 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [game, difficulty, ceremony, paused]);
+
+  // 大师档（DanZero）：选中后异步加载本地权重；完成后 DanZeroAgent 自动接管出牌
+  useEffect(() => {
+    if (difficulty !== 'danzero' || danZeroReady) return;
+    let cancelled = false;
+    loadDanZeroModel()
+      .then(() => {
+        if (!cancelled) setDanZeroReady(true);
+      })
+      .catch((error: unknown) => {
+        console.warn('DanZero 权重加载失败，暂由困难级 AI 代打：', error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [difficulty, danZeroReady]);
 
   // 进贡 / 还贡桌面展示：停留 2.8 秒后自动进入首轮出牌（也可点【立即开始】提前跳过）
   useEffect(() => {
@@ -751,7 +803,7 @@ export default function App() {
       level: nextLevel,
       roundNumber,
       humanSeat: HUMAN_SEAT,
-      // AI 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置，经 adapter 只读 Observation 决策）；
+      // AI 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置，大师 DanZero 档沿用困难档配置，经 adapter 只读 Observation 决策）；
       // 双贡优先挑牌保持原有智能挑牌策略不变；人类手动还贡与桌面交接仪式展示流程不变。
       strategy: createTributeStrategy(difficulty),
     });
@@ -929,6 +981,11 @@ export default function App() {
         onToggleSound={handleToggleSound}
         difficulty={difficulty}
         onDifficultyChange={setDifficulty}
+        difficultyNote={
+          difficulty === 'danzero' && !danZeroReady
+            ? 'DanZero 权重加载中…（暂由困难级 AI 代打，就绪后自动接管）'
+            : null
+        }
         planCount={planCount}
         onPlanCountChange={handlePlanCountChange}
         smartSelect={smartSelectOn}

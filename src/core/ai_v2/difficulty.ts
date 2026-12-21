@@ -28,6 +28,30 @@ export const DIFFICULTY_LABELS: Readonly<Record<Difficulty, string>> = Object.fr
   hard: '困难',
 });
 
+/**
+ * 界面可选 AI 档位（第四档 = DanZero 纯二进制 Q 网络）：
+ * - easy / normal / hard：ai_v2 启发式三档（见上表）；
+ * - danzero：大师 · DanZero (神经网络)，由 DanZeroAgent 批量前向推演驱动；
+ *   进还贡与模型未就绪时的回退沿用困难档启发式配置。
+ */
+export type AiTier = Difficulty | 'danzero';
+
+/** 设置面板下拉框选项顺序：简单 → 普通 → 困难 → 大师 DanZero */
+export const AI_TIER_OPTIONS: readonly AiTier[] = Object.freeze(['easy', 'normal', 'hard', 'danzero']);
+
+/** 设置面板下拉框文案 */
+export const AI_TIER_LABELS: Readonly<Record<AiTier, string>> = Object.freeze({
+  easy: DIFFICULTY_LABELS.easy,
+  normal: DIFFICULTY_LABELS.normal,
+  hard: DIFFICULTY_LABELS.hard,
+  danzero: '大师 · DanZero (神经网络)',
+});
+
+/** 档位对应的启发式难度：大师档沿用困难档配置（回退策略 / 进还贡 / 思考节拍） */
+export function heuristicDifficultyOf(tier: AiTier): Difficulty {
+  return tier === 'danzero' ? 'hard' : tier;
+}
+
 /** 各难度档相对基础配置的覆盖项（按规格第 7 节表格） */
 export const DIFFICULTY_OVERRIDES: Readonly<Record<Difficulty, Partial<AIConfig>>> = Object.freeze({
   easy: Object.freeze({

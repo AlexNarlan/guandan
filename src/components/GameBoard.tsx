@@ -6,8 +6,8 @@ import { seatLabel, sortHand, teamLabel, teamOf } from '../core/Deck';
 import { describeHand, formatLevelStatus } from '../core/GameRound';
 import type { TeamLevels } from '../core/GameRound';
 import type { TributeExchange } from '../core/TributeManager';
-import { DIFFICULTIES, DIFFICULTY_LABELS } from '../core/ai_v2/difficulty';
-import type { Difficulty } from '../core/ai_v2/difficulty';
+import { AI_TIER_LABELS, AI_TIER_OPTIONS } from '../core/ai_v2/difficulty';
+import type { AiTier } from '../core/ai_v2/difficulty';
 import { decomposeHand, decomposeHandVariants } from '../core/ai/HandDecomposer';
 import type { HandDecomposition } from '../core/ai/HandDecomposer';
 import { CardComponent } from './CardComponent';
@@ -45,9 +45,11 @@ export interface GameBoardProps {
   /** 音效开关状态与切换回调 */
   soundOn: boolean;
   onToggleSound: () => void;
-  /** AI 难度（简单 / 普通 / 困难），支持随时切换并在后续出牌中生效 */
-  difficulty: Difficulty;
-  onDifficultyChange: (difficulty: Difficulty) => void;
+  /** AI 难度（简单 / 普通 / 困难 / 大师 DanZero），支持随时切换并在后续出牌中生效 */
+  difficulty: AiTier;
+  onDifficultyChange: (difficulty: AiTier) => void;
+  /** 难度档补充说明（例如大师档 DanZero 权重加载状态）；null 时不展示 */
+  difficultyNote?: string | null;
   /** 可切换的推荐理牌方案数量（1 ~ 5） */
   planCount: number;
   onPlanCountChange: (count: number) => void;
@@ -300,6 +302,7 @@ export function GameBoard({
   onToggleSound,
   difficulty,
   onDifficultyChange,
+  difficultyNote,
   planCount,
   onPlanCountChange,
   smartSelect,
@@ -364,15 +367,20 @@ export function GameBoard({
               className="settings-select"
               value={difficulty}
               aria-label="AI 难度"
-              onChange={(event) => onDifficultyChange(event.target.value as Difficulty)}
+              onChange={(event) => onDifficultyChange(event.target.value as AiTier)}
             >
-              {DIFFICULTIES.map((item) => (
+              {AI_TIER_OPTIONS.map((item) => (
                 <option key={item} value={item}>
-                  {DIFFICULTY_LABELS[item]}
+                  {AI_TIER_LABELS[item]}
                 </option>
               ))}
             </select>
           </label>
+          {difficultyNote ? (
+            <p className="settings-note" role="status">
+              {difficultyNote}
+            </p>
+          ) : null}
           <label className="settings-row">
             <span className="settings-row__label">理牌方案上限</span>
             <select

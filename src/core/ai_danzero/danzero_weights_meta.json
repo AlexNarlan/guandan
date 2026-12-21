@@ -1,0 +1,287 @@
+{
+  "model": "danzero_q_network",
+  "source_checkpoint": "guandan_rlcard/baselines/danzero/q_network.ckpt",
+  "binary_file": "danzero_weights.bin",
+  "dtype": "float32",
+  "endianness": "little",
+  "layout": "contiguous row-major, no header/padding; weight matrices are (out_features, in_features) so y = W @ x + b and Y = X @ W.T + b; arrays are interleaved as W0,b0,W1,b1,...,W5,b5",
+  "activation": "tanh on layers 0..4, linear on layer 5",
+  "input_dim": 567,
+  "output_dim": 1,
+  "num_layers": 6,
+  "total_floats": 1341953,
+  "total_bytes": 5367812,
+  "binary_sha256": "18ad552435810a9995741944c9ea9715b40fcb9001fbd12ee1fd8fa7b38a6287",
+  "layers": [
+    {
+      "index": 0,
+      "name": "layer0",
+      "input_dim": 567,
+      "output_dim": 512,
+      "activation": "tanh",
+      "weight": {
+        "shape": [
+          512,
+          567
+        ],
+        "offset_floats": 0,
+        "offset_bytes": 0,
+        "nbytes": 1161216,
+        "min": -3.730546712875366,
+        "max": 3.9953792095184326,
+        "mean": 0.0019664588886792477,
+        "abs_max": 3.9953792095184326
+      },
+      "bias": {
+        "shape": [
+          512
+        ],
+        "offset_floats": 290304,
+        "offset_bytes": 1161216,
+        "nbytes": 2048,
+        "min": -0.5355358123779297,
+        "max": 0.6330662369728088,
+        "mean": -0.005566180477671878,
+        "abs_max": 0.6330662369728088
+      }
+    },
+    {
+      "index": 1,
+      "name": "layer1",
+      "input_dim": 512,
+      "output_dim": 512,
+      "activation": "tanh",
+      "weight": {
+        "shape": [
+          512,
+          512
+        ],
+        "offset_floats": 290816,
+        "offset_bytes": 1163264,
+        "nbytes": 1048576,
+        "min": -3.326862335205078,
+        "max": 3.808532476425171,
+        "mean": -0.00012992612696687,
+        "abs_max": 3.808532476425171
+      },
+      "bias": {
+        "shape": [
+          512
+        ],
+        "offset_floats": 552960,
+        "offset_bytes": 2211840,
+        "nbytes": 2048,
+        "min": -1.747361183166504,
+        "max": 1.4205937385559082,
+        "mean": -0.008450015410062406,
+        "abs_max": 1.747361183166504
+      }
+    },
+    {
+      "index": 2,
+      "name": "layer2",
+      "input_dim": 512,
+      "output_dim": 512,
+      "activation": "tanh",
+      "weight": {
+        "shape": [
+          512,
+          512
+        ],
+        "offset_floats": 553472,
+        "offset_bytes": 2213888,
+        "nbytes": 1048576,
+        "min": -4.5239434242248535,
+        "max": 4.400355339050293,
+        "mean": 0.0004040665359424066,
+        "abs_max": 4.5239434242248535
+      },
+      "bias": {
+        "shape": [
+          512
+        ],
+        "offset_floats": 815616,
+        "offset_bytes": 3262464,
+        "nbytes": 2048,
+        "min": -1.545582890510559,
+        "max": 1.117261528968811,
+        "mean": 0.004974910868440929,
+        "abs_max": 1.545582890510559
+      }
+    },
+    {
+      "index": 3,
+      "name": "layer3",
+      "input_dim": 512,
+      "output_dim": 512,
+      "activation": "tanh",
+      "weight": {
+        "shape": [
+          512,
+          512
+        ],
+        "offset_floats": 816128,
+        "offset_bytes": 3264512,
+        "nbytes": 1048576,
+        "min": -3.3327808380126953,
+        "max": 2.410707950592041,
+        "mean": -4.225590547130009e-05,
+        "abs_max": 3.3327808380126953
+      },
+      "bias": {
+        "shape": [
+          512
+        ],
+        "offset_floats": 1078272,
+        "offset_bytes": 4313088,
+        "nbytes": 2048,
+        "min": -1.067592740058899,
+        "max": 1.2115929126739502,
+        "mean": -0.00783797041938783,
+        "abs_max": 1.2115929126739502
+      }
+    },
+    {
+      "index": 4,
+      "name": "layer4",
+      "input_dim": 512,
+      "output_dim": 512,
+      "activation": "tanh",
+      "weight": {
+        "shape": [
+          512,
+          512
+        ],
+        "offset_floats": 1078784,
+        "offset_bytes": 4315136,
+        "nbytes": 1048576,
+        "min": -1.598941683769226,
+        "max": 2.1159865856170654,
+        "mean": -2.673853499829751e-06,
+        "abs_max": 2.1159865856170654
+      },
+      "bias": {
+        "shape": [
+          512
+        ],
+        "offset_floats": 1340928,
+        "offset_bytes": 5363712,
+        "nbytes": 2048,
+        "min": -1.2554514408111572,
+        "max": 1.0415420532226562,
+        "mean": -0.0021389682886834294,
+        "abs_max": 1.2554514408111572
+      }
+    },
+    {
+      "index": 5,
+      "name": "layer5",
+      "input_dim": 512,
+      "output_dim": 1,
+      "activation": "linear",
+      "weight": {
+        "shape": [
+          1,
+          512
+        ],
+        "offset_floats": 1341440,
+        "offset_bytes": 5365760,
+        "nbytes": 2048,
+        "min": -0.3585652709007263,
+        "max": 0.3154856860637665,
+        "mean": 0.0011197083779848072,
+        "abs_max": 0.3585652709007263
+      },
+      "bias": {
+        "shape": [
+          1
+        ],
+        "offset_floats": 1341952,
+        "offset_bytes": 5367808,
+        "nbytes": 4,
+        "min": 0.26264116168022156,
+        "max": 0.26264116168022156,
+        "mean": 0.26264116168022156,
+        "abs_max": 0.26264116168022156
+      }
+    }
+  ],
+  "input_feature_layout": [
+    {
+      "name": "my_hand_cards",
+      "offset": 0,
+      "length": 54
+    },
+    {
+      "name": "universal_card_flags",
+      "offset": 54,
+      "length": 12
+    },
+    {
+      "name": "other_unseen_cards",
+      "offset": 66,
+      "length": 54
+    },
+    {
+      "name": "last_action",
+      "offset": 120,
+      "length": 54
+    },
+    {
+      "name": "last_teammate_action",
+      "offset": 174,
+      "length": 54
+    },
+    {
+      "name": "down_played_cards",
+      "offset": 228,
+      "length": 54
+    },
+    {
+      "name": "teammate_played_cards",
+      "offset": 282,
+      "length": 54
+    },
+    {
+      "name": "up_played_cards",
+      "offset": 336,
+      "length": 54
+    },
+    {
+      "name": "down_cards_left",
+      "offset": 390,
+      "length": 28
+    },
+    {
+      "name": "teammate_cards_left",
+      "offset": 418,
+      "length": 28
+    },
+    {
+      "name": "up_cards_left",
+      "offset": 446,
+      "length": 28
+    },
+    {
+      "name": "self_level",
+      "offset": 474,
+      "length": 13
+    },
+    {
+      "name": "opponent_level",
+      "offset": 487,
+      "length": 13
+    },
+    {
+      "name": "current_level",
+      "offset": 500,
+      "length": 13
+    },
+    {
+      "name": "candidate_action",
+      "offset": 513,
+      "length": 54
+    }
+  ],
+  "input_feature_note": "Each 54-dim card block is danutil.card2array(): counts of a 4x13 (suit, rank) matrix flattened column-major, so index = rank * 4 + suit with suit order H=0,S=1,C=2,D=3 and rank order 2..A=0..12; indices 52/53 are the small/big joker. The [-1] sentinel for 'no action / PASS' is encoded as an all -1 vector."
+}

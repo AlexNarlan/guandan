@@ -120,6 +120,13 @@
   white-space: nowrap;
 }
 
+.settings-note {
+  margin: -2px 0 2px;
+  color: #f6c453;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
 .settings-select {
   appearance: none;
   -webkit-appearance: none;

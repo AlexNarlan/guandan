@@ -1,0 +1,35 @@
+/**
+ * DanZero（方案 B：纯二进制 Q 网络）统一出口
+ */
+
+export {
+  DANZERO_ACTION_DIM,
+  DANZERO_HIDDEN_DIM,
+  DANZERO_INPUT_DIM,
+  DANZERO_LAYER_SPECS,
+  DANZERO_NUM_LAYERS,
+  DANZERO_STATE_DIM,
+  DANZERO_TOTAL_BYTES,
+  DANZERO_TOTAL_FLOATS,
+  DanZeroModel,
+} from './DanZeroModel';
+export type { DanZeroLayerSpec, DanZeroWeightSource } from './DanZeroModel';
+
+export {
+  DANZERO_BIG_JOKER_SLOT,
+  DANZERO_CARD_SLOTS,
+  DANZERO_SMALL_JOKER_SLOT,
+  DANZERO_STATE_BLOCKS,
+  DANZERO_SUIT_INDEX,
+  DANZERO_UNIVERSAL_DIM,
+  card2array,
+  cardSlotOf,
+  encodeAction,
+  encodeState,
+  procUniversal,
+  proc_universal,
+} from './DanZeroEncoder';
+export type { DanZeroFeatureBlock, DanZeroLevelContext } from './DanZeroEncoder';
+
+export { DEFAULT_DANZERO_MODEL_URL, DanZeroAgent } from './DanZeroAgent';
+export type { DanZeroAgentOptions } from './DanZeroAgent';
