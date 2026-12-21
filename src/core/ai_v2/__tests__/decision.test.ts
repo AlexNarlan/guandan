@@ -4,6 +4,7 @@ import { evaluate } from '../../CardEvaluator';
 import { mulberry32 } from '../../Deck';
 import { comboFromHand, comboPointOf, isBombClass, legalActions } from '../adapter';
 import { Belief } from '../belief';
+import { DEFAULT_AI_CONFIG } from '../config';
 import {
   HeuristicAgent,
   allowBomb,
@@ -467,12 +468,13 @@ describe('硬规则 H1 ~ H7', () => {
     expect(filterH6([bomb, single], opponentTable)).toHaveLength(2);
   });
 
-  it('H7：领出时 R_left > 2 剔除炸弹类；只剩炸弹取最小炸弹；R_left ≤ 2 不剔除', () => {
+  it('H7：领出时 R_left > 2 严格剔除炸弹类（手里仍有非炸牌型时不放开）；R_left ≤ 2 不剔除', () => {
     const level: Level = '2';
     const belief = beliefWithUnseen(level, ['S3', 'C4']);
     const bigHand = cards('S7', 'C7', 'D7', 'H7', 'S3', 'C4');
     const bigInput = inputFor(makeObservation({ hand: bigHand, level }), belief);
     expect(bigInput.profile.hands).toBeGreaterThan(2);
+    expect(bigInput.profile.S + bigInput.profile.M).toBeGreaterThan(0);
 
     const bomb7 = comboOf(['S7', 'C7', 'D7', 'H7'], level);
     const bomb9 = comboOf(['S9', 'C9', 'D9', 'H9'], level);
@@ -482,10 +484,21 @@ describe('硬规则 H1 ~ H7', () => {
     expect(kept).toContain(single3);
     expect(kept).not.toContain(bomb7);
 
-    // 只剩炸弹时放开，取最小的炸弹类（4 炸 7 < 4 炸 9）
-    const onlyBombs = filterH7([bomb9, bomb7], bigInput);
-    expect(onlyBombs).toHaveLength(1);
-    expect(onlyBombs[0].key).toBe(bomb7.key);
+    // 严格禁炸：即使候选集只剩炸弹，只要手里还有非炸牌型（S + M > 0）也绝不放开炸弹
+    expect(filterH7([bomb9, bomb7], bigInput)).toHaveLength(0);
+
+    // 整手牌全是炸弹类（无任何常规牌型可领先）时才兜底取最小的炸弹类（4 炸 7 < 4 炸 9）
+    const allBombsHand = cards(
+      'S7', 'C7', 'D7', 'H7',
+      'S9', 'C9', 'D9', 'H9',
+      'S3', 'C3', 'D3', 'H3',
+    );
+    const allBombsInput = inputFor(makeObservation({ hand: allBombsHand, level }), belief);
+    expect(allBombsInput.profile.S + allBombsInput.profile.M).toBe(0);
+    expect(allBombsInput.profile.hands).toBeGreaterThan(2);
+    const fallback = filterH7([bomb9, bomb7], allBombsInput);
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0].key).toBe(bomb7.key);
 
     // R_left ≤ 2 时不剔除
     const smallHand = cards('S7', 'C7', 'D7', 'H7', 'S3');
@@ -731,9 +744,12 @@ describe('leadScore / followScore / passScore（规格 4.3 / 4.4）', () => {
     expect(comboPointOf(decision.action as Combo)).toBe(6);
   });
 
-  it('passRisk：对手剩 ≤2 张 → 3；对手出 ≥5 张牌 → 0.5；对家出牌 → 0；取较大值', () => {
+  it('passRisk：对手剩 ≤2 张 → 3；对手出 ≥5 张牌 → 0.5；对家出牌 → 0；高控牌型额外加分；取较大值', () => {
     const level: Level = '2';
-    const belief = beliefWithUnseen(level, ['S3']);
+    // unseen 含 7/8/9/10 对子：单 5 非 master、点数 < 级牌 → 普通小牌，pass 风险为 0
+    const belief = beliefWithUnseen(level, [
+      'S7', 'C7', 'S8', 'C8', 'S9', 'C9', 'S10', 'C10',
+    ]);
     const hand = cards('S4', 'S5');
     const riskOf = (params: {
       handCounts?: Partial<Record<Seat, number>>;
@@ -746,6 +762,7 @@ describe('leadScore / followScore / passScore（规格 4.3 / 4.4）', () => {
     expect(straight.size).toBe(5);
 
     expect(riskOf({ lastPlay: single5, lastPlaySeat: 1, handCounts: { 1: 2 } })).toBe(3);
+    // 对手出普通小牌（单 5，非 master 且非级牌）仍维持 0
     expect(riskOf({ lastPlay: single5, lastPlaySeat: 1, handCounts: { 1: 10 } })).toBe(0);
     expect(riskOf({ lastPlay: straight, lastPlaySeat: 3, handCounts: { 3: 10 } })).toBeCloseTo(
       0.5,
@@ -757,6 +774,54 @@ describe('leadScore / followScore / passScore（规格 4.3 / 4.4）', () => {
     expect(riskOf({ lastPlay: straight, lastPlaySeat: 2, handCounts: { 2: 2 } })).toBe(0);
     // 未跟牌 → 0
     expect(riskOf({ lastPlay: null, lastPlaySeat: null })).toBe(0);
+
+    // 高控制力牌型（单/对/三 达到 isMaster 或 ≥ 级牌）：递增的失权风险加分（基础 0.7 + master 额外 0.3）
+    const levelCardBelief = beliefWithUnseen(level, ['S3', 'C4']);
+    const riskWith = (lastPlay: Combo, lastPlaySeat: Seat, seatCount: number): number =>
+      passRisk(
+        inputFor(
+          makeObservation({ hand, level, lastPlay, lastPlaySeat, handCounts: { [lastPlaySeat]: seatCount } }),
+          levelCardBelief,
+        ),
+      );
+    // 单张 2（级牌，点数 15；unseen 有 3/4 无法压过 → isMaster）→ 0.7 + 0.3 = 1.0
+    const single2 = comboOf(['S2'], level);
+    expect(riskWith(single2, 1, 10)).toBeCloseTo(1.0, 10);
+    // 对 2（级牌对）→ 1.0
+    const pair2 = comboOf(['S2', 'C2'], level);
+    expect(riskWith(pair2, 1, 10)).toBeCloseTo(1.0, 10);
+    // 三张 2（级牌三张）→ 1.0
+    const triple2 = comboOf(['S2', 'C2', 'D2'], level);
+    expect(riskWith(triple2, 1, 10)).toBeCloseTo(1.0, 10);
+    // 大对子（超过 unseen 中所有对子 → isMaster）→ 1.0
+    const highPair = comboOf(['SA', 'CA'], level);
+    expect(riskWith(highPair, 1, 10)).toBeCloseTo(1.0, 10);
+    // 非 master 但点数 ≥ 级牌（如打 5 时的单 5，unseen 有大小王可压 → pWin=0.75^2 < 0.6）：
+    // 只给基础 0.7（无 master 额外分）
+    const strictConfig = { ...DEFAULT_AI_CONFIG, masterThreshold: 0.6 };
+    const level5Belief = Belief.fromSnapshot(
+      {
+        level: '5',
+        unseen: cards('LJ', 'BJ', 'S3', 'C3', 'S4', 'C4', 'S6', 'C6'),
+        count: { 0: 2, 1: 10, 2: 10, 3: 10 },
+      },
+      strictConfig,
+    );
+    const level5Risk = (combo: Combo): number =>
+      passRisk(
+        createRuleInput(
+          makeObservation({
+            hand: cards('S6', 'C7'),
+            level: '5',
+            lastPlay: combo,
+            lastPlaySeat: 1,
+            handCounts: { 1: 10 },
+          }),
+          level5Belief,
+          strictConfig,
+        ),
+      );
+    expect(level5Risk(comboOf(['S5'], '5'))).toBeCloseTo(0.7, 10);
   });
 
   it('候选预筛：最多返回 followCandidateLimit 个且全部来自 legal', () => {

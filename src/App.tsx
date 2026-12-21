@@ -43,6 +43,7 @@ import { TributeDialog } from './components/TributeDialog';
 import { BOMB_TIER } from './core/types';
 import type { Card, EvaluatedHand, Level, PatternKind } from './core/types';
 import { isMuted, playSound, toggleMuted } from './utils/sound';
+import { DEFAULT_PLAN_LABEL, nextSortSelection, resolvePlanSelection } from './utils/planSelection';
 
 /** 理牌模式：按大小排序 / 智能理牌（推荐方案 1..N 循环切换） */
 type SortMode = 'natural' | 'plan';
@@ -274,7 +275,12 @@ export default function App() {
   /** 智能理牌分组视图中被锁定的牌组：切换方案时保持原封不动，仅对剩余手牌重新理牌 */
   const [lockedGroups, setLockedGroups] = useState<readonly HandGroup[]>([]);
   const [sortMode, setSortMode] = useState<SortMode>('plan');
-  const [planIndex, setPlanIndex] = useState(0);
+  /**
+   * 当前选中的理牌策略标识（策略名称标签，而非数组下标）：
+   * 出牌 / 明牌变化后即便方案数量或顺序改变，也按策略名称精准还原，绝不自己跳变；
+   * 仅在玩家主动点击【智能理牌】或重开新局时才切换策略。
+   */
+  const [planLabel, setPlanLabel] = useState<string>(DEFAULT_PLAN_LABEL);
   const [planCount, setPlanCount] = useState(3);
   const [smartSelectOn, setSmartSelectOn] = useState(true);
   /** 监控模式（AI 明牌调试台，默认关闭）：仅影响 UI 观察层，不改变任何 AI 观测 / 决策 */
@@ -416,9 +422,11 @@ export default function App() {
   const plans = decomposeHandVariants(remainingHand, displayLevel, planCount, {
     playedCards: strategyPlayedCards,
   });
-  const safePlanIndex = plans.length > 0 ? Math.min(planIndex, plans.length - 1) : 0;
+  // 按玩家记住的策略名称精准匹配还原（找不到同名策略时才回退到第 1 套方案）
+  const planSelection = resolvePlanSelection(plans, planLabel);
+  const safePlanIndex = planSelection.index;
   const activePlan: HandDecomposition | null =
-    sortMode === 'plan' ? plans[safePlanIndex] ?? null : null;
+    sortMode === 'plan' ? planSelection.plan : null;
   const unlockedGroups = activePlan ? decompositionToGroups(activePlan, displayLevel) : [];
   const planGroups: HandGroup[] | undefined =
     sortMode === 'plan' ? [...activeLockedGroups, ...unlockedGroups] : undefined;
@@ -640,25 +648,21 @@ export default function App() {
 
   /**
    * 【智能理牌】：按 按大小排序 → 推荐方案 1/N → 推荐方案 2/N … 循环切换
+   * （按策略名称切换；方案数量 / 顺序变化不会影响已选策略的稳定还原；
+   *   从最后一套方案切回按大小排序时会重置记住的策略标识，下次重新从第 1 套方案开始，
+   *   不会卡死在“最后一套 ⇄ 按大小”之间）
    */
   function handleSort() {
-    if (sortMode === 'natural') {
-      setSortMode('plan');
-      setPlanIndex(0);
-    } else if (safePlanIndex + 1 < plans.length) {
-      setPlanIndex(safePlanIndex + 1);
-    } else {
-      setSortMode('natural');
-      setPlanIndex(0);
-    }
+    const next = nextSortSelection(plans, { sortMode, label: planLabel });
+    setSortMode(next.sortMode);
+    setPlanLabel(next.label);
     playSound('select');
   }
 
-  /** 调整可切换的推荐方案数量（1 ~ 5） */
+  /** 调整可切换的推荐方案数量（1 ~ 5）；已选策略名称保持不动 */
   function handlePlanCountChange(next: number) {
     const clamped = Math.max(1, Math.min(5, Math.floor(next)));
     setPlanCount(clamped);
-    setPlanIndex((index) => (index >= clamped ? 0 : index));
   }
 
   function handleToggleSound() {
@@ -757,7 +761,7 @@ export default function App() {
     setLockedGroups([]);
     setToast(null);
     setHintNote(null);
-    setPlanIndex(0);
+    setPlanLabel(DEFAULT_PLAN_LABEL);
     // 新一局 / 还贡选牌阶段默认回到智能理牌视图，方便对照牌型结构挑牌
     setSortMode('plan');
     if (nextFlow.stage === 'summary') {
@@ -824,7 +828,7 @@ export default function App() {
     setToast(null);
     setHintNote(null);
     setSortMode('plan');
-    setPlanIndex(0);
+    setPlanLabel(DEFAULT_PLAN_LABEL);
     commit(next);
   }
 

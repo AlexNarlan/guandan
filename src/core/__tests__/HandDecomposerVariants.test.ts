@@ -121,10 +121,12 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
 
     for (let limit = 1; limit <= 5; limit += 1) {
       const plans = decomposeHandVariants(hand, '2', limit, { playedCards: [] });
-      expect(plans).toHaveLength(limit);
+      // 实际有多少套互不相同的合理方案就展示多少套（不超过上限，也不为凑数拆自然炸弹）
+      expect(plans.length).toBeGreaterThanOrEqual(1);
+      expect(plans.length).toBeLessThanOrEqual(limit);
       expect(plans[0].label).toBe('手数最少');
-      if (limit >= 2) expect(plans[1].label).toBe('炸弹/同花顺最多');
-      if (limit >= 3) expect(plans[2].label).toBe('残局动态推荐');
+      if (plans.length >= 2) expect(plans[1].label).toBe('炸弹/同花顺最多');
+      if (plans.length >= 3) expect(plans[2].label).toBe('残局动态推荐');
       // 每套方案均完整覆盖整手牌
       for (const plan of plans) {
         const ids = plan.groups.flatMap((group) => group.cards.map((card) => card.id));
@@ -135,8 +137,17 @@ describe('HandDecomposer：多套互不相同的推荐拆牌方案', () => {
 
     const five = decomposeHandVariants(hand, '2', 5, { playedCards: [] });
     const signatures = new Set(five.map((variant) => signatureOf(variant.groups)));
-    expect(signatures.size).toBe(5);
+    expect(signatures.size).toBe(five.length);
+    expect(five.length).toBeGreaterThanOrEqual(2);
     expect(bombGroupsOf(five[1])).toBeGreaterThanOrEqual(bombGroupsOf(five[0]));
+    // 上限真实生效：limit 小于实际方案数时按顺序截断
+    for (let limit = 1; limit <= Math.min(5, five.length); limit += 1) {
+      const plans = decomposeHandVariants(hand, '2', limit, { playedCards: [] });
+      expect(plans).toHaveLength(limit);
+      expect(plans.map((plan) => plan.label)).toEqual(
+        five.slice(0, limit).map((plan) => plan.label),
+      );
+    }
   });
 
   it('估值修正：不把对大王 / 对小王塞进三带二当陪衬', () => {

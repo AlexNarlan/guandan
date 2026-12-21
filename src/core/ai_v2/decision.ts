@@ -14,7 +14,9 @@
 
 import { mulberry32 } from '../Deck';
 import type { Rng } from '../Deck';
-import { comboPointOf, isBombClass, legalActions } from './adapter';
+import { evaluate, effectiveRankValue, isWildCard } from '../CardEvaluator';
+import { LEVEL_CARD_VALUE, NORMAL_RANKS } from '../types';
+import { comboFromHand, comboKey, comboPointOf, isBombClass, legalActions } from './adapter';
 import { DEFAULT_AI_CONFIG } from './config';
 import type { AIConfig } from './config';
 import {
@@ -39,6 +41,7 @@ import type {
   ComboType,
   Level,
   Observation,
+  Rank,
   Seat,
 } from './types';
 import { Belief } from './belief';
@@ -247,24 +250,96 @@ export function afterPlayProfile(combo: Combo, input: RuleInput): AfterPlayProfi
   };
 }
 
-/** 打出 combo 会“拆掉”当前最优拆法里的哪些组合（部分占用）：返回被拆组合数与被拆炸弹数 */
+/** 被动作 a 直接触碰破坏的组合明细：原组合 + 打出后留在手里的剩余牌 */
+function brokenCombosOf(
+  combo: Combo,
+  decomposition: Decomposition,
+): Array<{ readonly part: Combo; readonly remaining: Card[] }> {
+  const playedIds = new Set(combo.cards.map((card) => card.id));
+  const broken: Array<{ readonly part: Combo; readonly remaining: Card[] }> = [];
+  for (const part of decomposition) {
+    let overlap = 0;
+    const remaining: Card[] = [];
+    for (const card of part.cards) {
+      if (playedIds.has(card.id)) overlap += 1;
+      else remaining.push(card);
+    }
+    if (overlap === 0 || overlap === part.cards.length) continue; // 没用到的或整手用掉的都不算拆
+    broken.push({ part, remaining });
+  }
+  return broken;
+}
+
+/**
+ * 打出 combo 会“拆掉”当前最优拆法里的哪些组合（部分占用）：返回被拆组合数与被拆炸弹数。
+ * 只统计【原拆法】中直接被 actions 触碰破坏的组，不把后续 bestDecomp(hand - a) 的重新整理算成破坏。
+ */
 export function countBrokenCombos(
   combo: Combo,
   decomposition: Decomposition,
 ): { combos: number; bombs: number } {
-  const playedIds = new Set(combo.cards.map((card) => card.id));
   let combos = 0;
   let bombs = 0;
-  for (const part of decomposition) {
-    let overlap = 0;
-    for (const card of part.cards) {
-      if (playedIds.has(card.id)) overlap += 1;
-    }
-    if (overlap === 0 || overlap === part.cards.length) continue; // 没用到的或整手用掉的都不算拆
+  for (const { part } of brokenCombosOf(combo, decomposition)) {
     combos += 1;
     if (isBombClass(part)) bombs += 1;
   }
   return { combos, bombs };
+}
+
+/** 被拆组合的剩余牌是否仍包含 isMaster 控制牌（如拆对王留单王、拆 AAA 出对 A 留单 A） */
+function remainingStillControls(
+  remaining: readonly Card[],
+  level: Level,
+  belief: Belief,
+): boolean {
+  if (remaining.length === 0) return false;
+  const evaluated = evaluate([...remaining], level);
+  if (evaluated) {
+    if (belief.isMaster(comboFromHand(evaluated, level))) return true;
+  }
+  // 剩余牌无法整体成牌（如顺子被拆出 4 张）时，退化为逐张检查：任一张单张达到 isMaster 即视为仍保留控制牌
+  return remaining.some((card) => {
+    const point = effectiveRankValue(card.rank, level);
+    const single: Combo = Object.freeze({
+      type: 'single',
+      cards: Object.freeze([card]),
+      key: comboKey('single', 1, point),
+      size: 1,
+      wildUsed: isWildCard(card, level) ? 1 : 0,
+    });
+    return belief.isMaster(single);
+  });
+}
+
+/** 拆牌统计（供跟牌公式与候选预筛使用） */
+export interface BrokenComboStats {
+  /** 原拆法中直接被动作触碰破坏的组合数 */
+  readonly combos: number;
+  /** 其中被拆掉的炸弹类组合数 */
+  readonly bombs: number;
+  /** 非炸弹被拆组合中「剩余部分仍含 isMaster 控制牌」的数量（拆牌惩罚减半） */
+  readonly protectedHalves: number;
+}
+
+export function countBrokenCombosWithControl(
+  combo: Combo,
+  decomposition: Decomposition,
+  level: Level,
+  belief: Belief,
+): BrokenComboStats {
+  let combos = 0;
+  let bombs = 0;
+  let protectedHalves = 0;
+  for (const { part, remaining } of brokenCombosOf(combo, decomposition)) {
+    combos += 1;
+    if (isBombClass(part)) {
+      bombs += 1;
+      continue;
+    }
+    if (remainingStillControls(remaining, level, belief)) protectedHalves += 1;
+  }
+  return { combos, bombs, protectedHalves };
 }
 
 // ---------------------------------------------------------------------------
@@ -303,8 +378,38 @@ export function filterH3(candidates: readonly Combo[], input: RuleInput): Combo[
 }
 
 /**
+ * H4 过桥判定：对家剩余手牌较多（> h4PartnerBridgeMinCards）且对家打出的牌不是 isMaster 大牌时，
+ * 我方手里的非炸弹、非 isMaster 较小牌型可以保留在跟牌候选中参与评分（顺手过桥）；
+ * 若打出后能减少自身小牌数 S，或自己总手数 ≤ h4BridgeMaxOwnHands 急需过桥。
+ */
+function isBridgePartnerPlay(
+  combo: Combo,
+  input: RuleInput,
+  after?: AfterPlayProfile,
+): boolean {
+  const { observation, belief, config, profile } = input;
+  const lastPlay = observation.lastPlay;
+  if (lastPlay === null || observation.lastPlaySeat !== PARTNER_SEAT) return false;
+  if (observation.handCounts[NEXT_SEAT] <= config.h4PartnerExceptionNextMaxCards) return false;
+  if (observation.handCounts[PARTNER_SEAT] <= config.h4PartnerBridgeMinCards) return false;
+  if (belief.isMaster(lastPlay)) return false;
+  if (isBombClass(combo) || belief.isMaster(combo)) return false;
+  if (profile.hands <= config.h4BridgeMaxOwnHands) return true;
+  const afterProfile = after ?? afterPlayProfile(combo, input);
+  return afterProfile.S < profile.S;
+}
+
+/** 对外暴露的 H4 过桥判定（供单测 / 评分复用） */
+export function canBridgePartnerPlay(combo: Combo, input: RuleInput): boolean {
+  return isBridgePartnerPlay(combo, input);
+}
+
+/**
  * H4：当前最大牌是对家出的 → 默认候选只留 pass（返回空数组表示只能 pass）。
- * 例外：我要压的是大牌（master）且下家剩余不超过 h4PartnerExceptionNextMaxCards 张。
+ * 例外：
+ * 1. 我要压的是大牌（master）且下家剩余不超过 h4PartnerExceptionNextMaxCards 张；
+ * 2. 适度松绑（过桥）：对家剩余 > h4PartnerBridgeMinCards 且对家出的是非 master 小牌时，
+ *    允许我方非炸弹、非 master 的较小牌型保留候选参与评分（见 isBridgePartnerPlay）。
  * （H1 的一手出完在流水线更早处已直接返回。）
  */
 export function filterH4(candidates: readonly Combo[], input: RuleInput): Combo[] {
@@ -315,6 +420,9 @@ export function filterH4(candidates: readonly Combo[], input: RuleInput): Combo[
   if (observation.handCounts[NEXT_SEAT] <= config.h4PartnerExceptionNextMaxCards) {
     return candidates.filter((combo) => belief.isMaster(combo));
   }
+  // 对家牌多且出小牌：非控制小牌可顺手过桥（炸弹 / master / 大牌仍被排除）
+  const bridge = candidates.filter((combo) => isBridgePartnerPlay(combo, input));
+  if (bridge.length > 0) return bridge;
   return [];
 }
 
@@ -349,20 +457,120 @@ export function filterH6(candidates: readonly Combo[], input: RuleInput): Combo[
 }
 
 /**
- * H7：领出时，炸弹类（炸弹 / 同花顺 / 天王炸）在 R_left > h7BombRestrictAboveHands 时一律剔除；
- * 剔除后无候选才放开，只取最小的炸弹类（按组合键：4炸 < 5炸 < 同花顺 < 6炸 < … < 天王炸）。
+ * H7：领出严格禁炸阈值——只有领出前当前手牌总手数 R_left <= h7BombRestrictAboveHands（默认 2，
+ * 即最多只剩“1 炸弹 + 1 手收尾牌”）才允许领出炸弹 / 同花顺 / 天王炸。
+ * - R_left > 阈值时只保留非炸弹类候选；
+ * - 若手里仍有非炸牌型（S + M > 0，哪怕当前候选集只剩炸弹类候选）也绝不放开炸弹，返回空数组，
+ *   由领出流水线回退到常规牌型（保留炸弹抢回出牌权）；
+ * - 只有整手牌全是炸弹类（S + M === 0，无任何常规牌型可领先）时，才兜底取最小的炸弹类。
  */
 export function filterH7(candidates: readonly Combo[], input: RuleInput): Combo[] {
   if (input.observation.lastPlay !== null) return [...candidates];
   if (input.profile.hands <= input.config.h7BombRestrictAboveHands) return [...candidates];
   const nonBombs = candidates.filter((combo) => !isBombClass(combo));
   if (nonBombs.length > 0) return nonBombs;
+  // 手里还有非炸牌型：严禁把炸弹 / 同花顺作为第一手领出（不因候选集只剩炸弹而放开）
+  if (input.profile.S + input.profile.M > 0) return [];
+  // 整手只剩炸弹类：必须出牌 → 取最小的炸弹类（4炸 < 5炸 < 同花顺 < 6炸 < … < 天王炸）
   const bombs = candidates.filter((combo) => isBombClass(combo));
   if (bombs.length === 0) return [];
   const smallest = [...bombs].sort(
     (a, b) => a.key - b.key || comboIdKey(a).localeCompare(comboIdKey(b)),
   )[0];
   return [smallest];
+}
+
+/**
+ * H8（三带二保护翅膀）：还原三带二（fullHouse）的对子部分（结合逢人配有多种解释时取引擎最强解释的牌面拆分）。
+ * 返回对子点数与组成对子的牌张；非三带二或无法解释时返回 null。
+ */
+export interface FullHouseWing {
+  readonly rank: Rank;
+  readonly point: number;
+  readonly cards: readonly Card[];
+  readonly wildUsed: number;
+}
+
+export function fullHouseWingOf(combo: Combo, level: Level): FullHouseWing | null {
+  if (combo.type !== 'fullHouse' || combo.cards.length !== 5) return null;
+  const wilds = combo.cards.filter((card) => isWildCard(card, level));
+  const naturalsByRank = new Map<Rank, Card[]>();
+  for (const card of combo.cards) {
+    if (isWildCard(card, level)) continue;
+    const list = naturalsByRank.get(card.rank) ?? [];
+    list.push(card);
+    naturalsByRank.set(card.rank, list);
+  }
+  const triplePoint = comboPointOf(combo);
+  const tripleRank: Rank | null =
+    triplePoint === LEVEL_CARD_VALUE
+      ? level
+      : triplePoint >= 2 && triplePoint <= 14
+        ? NORMAL_RANKS[triplePoint - 2]
+        : null;
+  if (tripleRank === null) return null;
+  const tripleNaturals = naturalsByRank.get(tripleRank) ?? [];
+  if (tripleNaturals.length > 3) return null;
+  const tripleNeed = 3 - tripleNaturals.length;
+  const otherRanks = [...naturalsByRank.entries()].filter(([rank]) => rank !== tripleRank);
+  if (otherRanks.length > 1) return null;
+
+  if (otherRanks.length === 1) {
+    const [pairRank, pairNaturals] = otherRanks[0];
+    if (pairNaturals.length > 2) return null;
+    const pairNeed = 2 - pairNaturals.length;
+    if (tripleNeed + pairNeed !== wilds.length) return null;
+    const isJokerPair = pairRank === 'smallJoker' || pairRank === 'bigJoker';
+    if (isJokerPair && pairNeed > 0) return null; // 逢人配不能当王
+    const cards = [...pairNaturals.slice(0, 2), ...wilds.slice(0, pairNeed)];
+    return {
+      rank: pairRank,
+      point: effectiveRankValue(pairRank, level),
+      cards: Object.freeze(cards),
+      wildUsed: pairNeed,
+    };
+  }
+
+  // 自然牌全部是三张本体：对子只能由两张逢人配按级牌组成（级牌对）
+  if (wilds.length === tripleNeed + 2) {
+    return {
+      rank: level,
+      point: LEVEL_CARD_VALUE,
+      cards: Object.freeze(wilds.slice(0, 2)),
+      wildUsed: 2,
+    };
+  }
+  return null;
+}
+
+/**
+ * 三带二的对子部分是否为受保护翅膀：王对 / 级牌对 / isMaster 大对。
+ * 这类对子本身是强控制牌，不得作为普通三带二的翅膀消耗（H1 一手出完除外）。
+ */
+export function isProtectedWingFullHouse(combo: Combo, input: RuleInput): boolean {
+  const wing = fullHouseWingOf(combo, input.observation.level);
+  if (!wing) return false;
+  if (wing.rank === 'smallJoker' || wing.rank === 'bigJoker') return true;
+  if (wing.point >= LEVEL_CARD_VALUE) return true;
+  const pairCombo: Combo = Object.freeze({
+    type: 'pair',
+    cards: wing.cards,
+    key: comboKey('pair', 2, wing.point),
+    size: 2,
+    wildUsed: wing.wildUsed,
+  });
+  return input.belief.isMaster(pairCombo);
+}
+
+/**
+ * H8：三带二不得拿 王对 / 级牌对 / isMaster 大对 当普通翅膀（候选过滤时直接剔除）；
+ * 例外：H1 一手出完（combo.size === hand.length）。
+ */
+export function filterH8(candidates: readonly Combo[], input: RuleInput): Combo[] {
+  const wholeHandFinish = input.hand.length;
+  return candidates.filter(
+    (combo) => combo.size === wholeHandFinish || !isProtectedWingFullHouse(combo, input),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -528,6 +736,10 @@ export interface FollowScoreDetail {
   readonly afterHands: number;
   readonly brokenCombos: number;
   readonly brokenBombs: number;
+  /** 被拆组合中「剩余部分仍含 isMaster 控制牌」的数量（拆牌惩罚减半） */
+  readonly brokenProtectedHalves: number;
+  /** 实际计入的拆牌惩罚（κ 部分，已应用半边控制牌减免） */
+  readonly breakPenalty: number;
   readonly overshoot: number;
   readonly pWin: number;
   readonly leadValue: number;
@@ -560,13 +772,27 @@ export function evaluateFollow(
 ): FollowScoreDetail {
   const { observation, belief, config, profile, context } = input;
   const after = afterPlayProfile(combo, input);
-  const broken = countBrokenCombos(combo, profile.decomposition);
+  // κ 只统计原拆法中直接被动作 a 触碰破坏的组；剩余部分仍含 isMaster 控制牌时该组拆牌惩罚减半
+  const broken = countBrokenCombosWithControl(
+    combo,
+    profile.decomposition,
+    observation.level,
+    belief,
+  );
+  const breakPenalty =
+    config.followBreakComboPenalty *
+    Math.max(
+      0,
+      broken.combos -
+        (1 - config.followBrokenHalfControlFactor) * broken.protectedHalves,
+    );
   const pWin = belief.pWin(combo);
   const leadValue = config.followLeadValueTau * pWin * Math.min(1, after.S);
   const overshoot = Math.max(0, comboPointOf(combo) - minBeatingPoint);
   const partnerTable = observation.lastPlaySeat === PARTNER_SEAT;
 
-  // π 倍率：Normal 保护模式 x1.5；OppFirst 的 supporter x2（更不压对家）
+  // π 倍率：Normal 保护模式 x1.5；OppFirst 的 supporter x2（更不压对家）；
+  // H4 过桥候选（对家牌多且出非 master 小牌）再乘 followPartnerBridgePenaltyMultiplier，让非控制小牌可顺手过桥
   let partnerPenalty = 0;
   if (partnerTable) {
     let weight = config.followPartnerPenalty;
@@ -575,6 +801,9 @@ export function evaluateFollow(
     }
     if (context.mode === 'OppFirst' && context.role === 'supporter') {
       weight *= config.oppFirstSupporterPiMultiplier;
+    }
+    if (isBridgePartnerPlay(combo, input, after)) {
+      weight *= config.followPartnerBridgePenaltyMultiplier;
     }
     partnerPenalty = weight;
   }
@@ -625,7 +854,7 @@ export function evaluateFollow(
   const score =
     after.handScore +
     leadValue -
-    config.followBreakComboPenalty * broken.combos -
+    breakPenalty -
     config.followBreakBombPenalty * broken.bombs -
     config.followOvershootPenalty * overshoot -
     partnerPenalty +
@@ -644,6 +873,8 @@ export function evaluateFollow(
     afterHands: after.hands,
     brokenCombos: broken.combos,
     brokenBombs: broken.bombs,
+    brokenProtectedHalves: broken.protectedHalves,
+    breakPenalty,
     overshoot,
     pWin,
     leadValue,
@@ -662,9 +893,27 @@ export function followScore(combo: Combo, input: RuleInput, minBeatingPoint: num
 }
 
 /**
+ * 高控制力牌型（单张 / 对子 / 三张 达到 isMaster 或点数 ≥ 级牌）的 pass 失权风险：
+ * 放弃跟牌等于把领出权白送给对手，按牌力给出递增的失权风险加分（基础 + isMaster 额外）。
+ * 普通小牌返回 0。
+ */
+function highControlPassRisk(lastPlay: Combo, input: RuleInput): number {
+  if (lastPlay.type !== 'single' && lastPlay.type !== 'pair' && lastPlay.type !== 'triple') {
+    return 0;
+  }
+  const master = input.belief.isMaster(lastPlay);
+  if (!master && comboPointOf(lastPlay) < LEVEL_CARD_VALUE) return 0;
+  return (
+    input.config.followPassRiskControlBonus +
+    (master ? input.config.followPassRiskControlMasterBonus : 0)
+  );
+}
+
+/**
  * passRisk：当前最大牌来自对手时的 pass 风险
  * - 该对手剩余 ≤ followPassRiskMaxOpponentCards → followPassRiskFinish（3）
  * - 对手刚出 ≥ followPassRiskBigComboMinSize 张的牌 → followPassRiskBigCombo（0.5）
+ * - 高控制力牌型（单/对/三 达到 isMaster 或 ≥ 级牌）→ followPassRiskControlBonus (+ master 额外加分)
  * - 其余 0
  */
 export function passRisk(input: RuleInput): number {
@@ -680,6 +929,7 @@ export function passRisk(input: RuleInput): number {
   if (lastPlay.size >= config.followPassRiskBigComboMinSize) {
     risk = Math.max(risk, config.followPassRiskBigCombo);
   }
+  risk = Math.max(risk, highControlPassRisk(lastPlay, input));
   return risk;
 }
 
@@ -709,17 +959,26 @@ export function preselectFollowCandidates(
   candidates: readonly Combo[],
   input: RuleInput,
 ): Combo[] {
-  const { config, profile } = input;
+  const { config, profile, observation, belief } = input;
   const limit = Math.max(1, Math.floor(config.followCandidateLimit));
   if (candidates.length <= limit) return [...candidates];
   const before = profile.decomposition;
   const scored = candidates.map((combo) => {
     const inDecomp = before.some((part) => sameCardSet(part, combo));
-    const broken = countBrokenCombos(combo, before);
+    const broken = countBrokenCombosWithControl(
+      combo,
+      before,
+      observation.level,
+      belief,
+    );
+    const effectiveBroken = Math.max(
+      0,
+      broken.combos - (1 - config.followBrokenHalfControlFactor) * broken.protectedHalves,
+    );
     const heuristic =
       (inDecomp ? config.followPreselectInDecompBonus : 0) -
       (isBombClass(combo) ? config.followPreselectBombPenalty : 0) -
-      broken.combos * config.followPreselectBrokenPenalty +
+      effectiveBroken * config.followPreselectBrokenPenalty +
       combo.size * config.followPreselectSizeBonus -
       comboPointOf(combo) * config.followPreselectPointPenalty;
     return { combo, heuristic };
@@ -796,6 +1055,42 @@ function tieBreakLess(a: Combo, b: Combo): boolean {
 }
 
 /**
+ * 领出严格禁炸（H7：R_left > h7BombRestrictAboveHands 且手里仍有非炸牌型）时的常规牌型兜底：
+ * 当 H5（不得拆炸）因多套等价拆法把常规整组候选误判为“拆炸”而清空候选时，
+ * 从 top-K 拆法的非炸弹整组（映射回 legal）或 legal 中的非炸弹常规牌型重新取候选，
+ * 仍经 H2 / H3 / H8 过滤（绝不含炸弹类）。
+ */
+function leadingNonBombFallback(
+  observation: Observation,
+  belief: Belief,
+  config: AIConfig,
+  legal: readonly Combo[],
+  input: RuleInput,
+): Combo[] {
+  if (observation.lastPlay !== null) return [];
+  if (input.profile.hands <= config.h7BombRestrictAboveHands) return [];
+  if (input.profile.S + input.profile.M <= 0) return [];
+  const legalByKey = new Map<string, Combo>();
+  for (const combo of legal) legalByKey.set(comboIdKey(combo), combo);
+  const pool: Combo[] = [];
+  const seen = new Set<string>();
+  for (const decomposition of decompose(observation.hand, observation.level, belief, config)) {
+    for (const combo of decomposition) {
+      if (isBombClass(combo)) continue;
+      const key = comboIdKey(combo);
+      if (seen.has(key)) continue;
+      const legalCombo = legalByKey.get(key);
+      if (!legalCombo) continue;
+      seen.add(key);
+      pool.push(legalCombo);
+    }
+  }
+  const candidates = pool.length > 0 ? pool : legal.filter((combo) => !isBombClass(combo));
+  const filtered = filterH8(filterH3(filterH2(candidates, input), input), input);
+  return filtered.filter((combo) => !isBombClass(combo));
+}
+
+/**
  * 决策流水线（规格第 0 节）：
  *   legal 为空防御 → H1 一手出完 → 领出：候选取自 top 拆法 + H5/H2/H3/H7 + leadScore；
  *   跟牌：H4/H6/H5/allowBomb 过滤 → 预筛 → followScore 与 passScore 比较；
@@ -853,6 +1148,11 @@ export function decideAction(
     candidates = filterH2(candidates, input);
     candidates = filterH3(candidates, input);
     candidates = filterH7(candidates, input);
+    candidates = filterH8(candidates, input);
+    if (candidates.length === 0) {
+      // H7 严格禁炸可能清空候选（如常规整组被 H5 以拆炸剔除）：回退到常规非炸牌型领出
+      candidates = leadingNonBombFallback(observation, belief, config, legal, input);
+    }
     if (candidates.length === 0) {
       return fallbackDecision(observation, legal, canPass, '领出候选被硬规则清空，回退 legal[0]');
     }
@@ -896,9 +1196,10 @@ export function decideAction(
     }
   }
   candidates = filterH5(candidates, input);
+  candidates = filterH8(candidates, input);
   candidates = candidates.filter((combo) => !isBombClass(combo) || allowBomb(combo, input));
   if (candidates.length === 0) {
-    if (canPass) return { action: 'pass', reason: 'H5 / allowBomb 剔除后无候选，pass' };
+    if (canPass) return { action: 'pass', reason: 'H5 / H8 / allowBomb 剔除后无候选，pass' };
     return fallbackDecision(observation, legal, canPass, '候选被剔除且不可 pass，回退 legal[0]');
   }
   if (legal.length === 1) {

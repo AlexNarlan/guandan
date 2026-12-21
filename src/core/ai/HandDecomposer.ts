@@ -664,6 +664,8 @@ function refineLeftoversWithMinimalPlan(state: BuildState): void {
   for (const list of state.byRank.values()) rest.push(...list);
   rest.push(...state.wilds, ...state.smallJokers, ...state.bigJokers);
   if (rest.length === 0) return;
+  // 自然炸弹已在调用前提取进 state.groups，这里的 rest 只含非炸弹散牌，
+  // 二次理牌（decomposeHand）只重组这些散牌，不会破坏任何自然炸弹。
 
   // 清空剩余牌池，改用“手数最少”的二次拆解结果
   state.byRank.clear();
@@ -914,7 +916,7 @@ interface PlanStyle {
   readonly label: string;
   /** 同花顺提取时机：优先识别，或先抽自然炸弹后从剩余牌中识别 */
   readonly straightFlush: 'first' | 'afterBombs';
-  /** 是否先提取自然炸弹，再提取顺子 / 连对 / 钢板 */
+  /** 是否先提取自然炸弹，再提取顺子 / 连对 / 钢板（所有推荐策略统一为 true：彻底保护自然炸弹） */
   readonly bombsFirst: boolean;
   /** 连续牌型提取优先级（钢板 / 三连对 / 顺子） */
   readonly sequenceOrder: readonly SequenceKind[];
@@ -949,7 +951,7 @@ const AI_PLAN_STYLES: readonly PlanStyle[] = [
   {
     label: '顺子/钢板优先',
     straightFlush: 'first',
-    bombsFirst: false,
+    bombsFirst: true,
     sequenceOrder: DEFAULT_SEQUENCE_ORDER,
     wildSequences: true,
     fullHouseFirst: false,
@@ -1040,7 +1042,7 @@ const DYNAMIC_PLAN_STYLES: readonly PlanStyle[] = [
   {
     label: '残局动态推荐',
     straightFlush: 'first',
-    bombsFirst: false,
+    bombsFirst: true,
     sequenceOrder: ['straight', 'consecutivePairs', 'steelPlate'],
     wildSequences: true,
     fullHouseFirst: false,
@@ -1058,7 +1060,7 @@ const DYNAMIC_PLAN_STYLES: readonly PlanStyle[] = [
   {
     label: '残局动态推荐',
     straightFlush: 'first',
-    bombsFirst: false,
+    bombsFirst: true,
     sequenceOrder: DEFAULT_SEQUENCE_ORDER,
     wildSequences: false,
     fullHouseFirst: false,
@@ -1071,7 +1073,7 @@ const EXTRA_PLAN_STYLES: readonly PlanStyle[] = [
   {
     label: '连对/三带二优先',
     straightFlush: 'first',
-    bombsFirst: false,
+    bombsFirst: true,
     sequenceOrder: ['consecutivePairs', 'steelPlate', 'straight'],
     wildSequences: true,
     fullHouseFirst: true,
@@ -1080,7 +1082,7 @@ const EXTRA_PLAN_STYLES: readonly PlanStyle[] = [
   {
     label: '顺子/钢板优先',
     straightFlush: 'first',
-    bombsFirst: false,
+    bombsFirst: true,
     sequenceOrder: ['steelPlate', 'straight', 'consecutivePairs'],
     wildSequences: true,
     fullHouseFirst: false,
@@ -1107,7 +1109,7 @@ const EXTRA_PLAN_STYLES: readonly PlanStyle[] = [
   {
     label: '顺子优先',
     straightFlush: 'first',
-    bombsFirst: false,
+    bombsFirst: true,
     sequenceOrder: ['straight', 'consecutivePairs', 'steelPlate'],
     wildSequences: true,
     fullHouseFirst: false,
@@ -1150,8 +1152,10 @@ function runMode(
     }
     exhaustNaturalSequences(state, style.sequenceOrder, skipRanks);
   } else {
-    exhaustNaturalSequences(state, style.sequenceOrder, skipRanks);
+    // 兜底保护：即使未来有策略显式声明 bombsFirst=false，也先锁定自然炸弹，
+    // 绝不为凑钢板 / 顺子把 4 张及以上自然炸弹拆残留下孤立单牌（如 444 + 5555 必须完整保留 5555）。
     extractNaturalBombs(state);
+    exhaustNaturalSequences(state, style.sequenceOrder, skipRanks);
     if (style.straightFlush !== 'first') {
       exhaustStraightFlushes(state, skipRanks);
     }

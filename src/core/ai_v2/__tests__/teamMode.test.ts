@@ -415,8 +415,9 @@ describe('M4 团队模式补充语义', () => {
     expect(input.context.mode).toBe('OppFirst');
     expect(input.context.role).toBe('supporter');
 
-    // 面对对手：pass 不加 supporter pass 加分 → passScore = handScore(-5.8)
-    expect(passScore(input)).toBeCloseTo(-5.8, 10);
+    // 面对对手：pass 不加 supporter pass 加分；桌面单 9 为高控牌（isMaster）→ passRisk = 1.0
+    // → passScore = handScore(-5.8) - 1.0
+    expect(passScore(input)).toBeCloseTo(-6.8, 10);
 
     const legal = legalOf(obs);
     const single10 = legal.find((c) => c.type === 'single' && comboPointOf(c) === 10)!;

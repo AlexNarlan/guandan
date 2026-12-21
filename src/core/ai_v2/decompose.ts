@@ -582,11 +582,22 @@ class DecomposeSearch {
   }
 
   /**
-   * 已选组合的代价下界贡献：三条/对子可能在后处理里合并，下界记 0；
-   * 其余组合（单张、连续牌型、炸弹类）的代价在选中时即确定，且任何合并都不会降低它们。
+   * 已选组合的代价下界贡献：
+   * - 对子：后处理阶段可能被三条吸收成三带二（不再单独占一手），下界记 0；未被吸收时实际代价 ≥ 0，仍是合法下界；
+   * - 三条：即使在后处理阶段吸收一个小对子（非大对 / 级牌 / 王对）变成三带二、从而减少最终手数，
+   *   它自身也至少占 1 手（三带二 / 三条的代价 ≥ min(wS, wM)），逢人配浪费按三条自身计；
+   *   这样下界既计入“吸收小对子减少最终手数”的潜力（被吸收的对子不额外计手数），
+   *   又不会高估而提前剪掉最优重组解（合并后的三带二权重一定 ≥ min(wS, wM)）；
+   * - 其余组合（单张、连续牌型、炸弹类）的代价在选中时即确定，且任何合并都不会降低它们。
    */
   private fixedContribution(combo: Combo): number {
-    if (combo.type === 'triple' || combo.type === 'pair') return 0;
+    if (combo.type === 'pair') return 0;
+    if (combo.type === 'triple') {
+      return (
+        Math.min(this.config.wS, this.config.wM) +
+        this.config.omega * wildWasteOf(combo)
+      );
+    }
     if (isBombClass(combo)) return this.config.wB;
     const weight = this.belief.isMaster(combo) ? this.config.wM : this.config.wS;
     return (

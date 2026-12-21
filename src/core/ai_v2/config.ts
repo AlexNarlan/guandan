@@ -92,6 +92,10 @@ export interface AIConfig {
   readonly h2OpponentCards: number; // H2：对手只剩该张数时禁止领出非 master 单张（默认 1）
   readonly h3OpponentCards: number; // H3：对手只剩该张数时不领非 master 对子（默认 2）
   readonly h4PartnerExceptionNextMaxCards: number; // H4 例外：下家剩余 ≤ 该值才允许压对家的大牌
+  /** H4 适度松绑（过桥）：对家剩余张数 > 该值且对家出的是非 master 小牌时，允许我方非炸弹、非 master 较小牌型顺手过桥 */
+  readonly h4PartnerBridgeMinCards: number;
+  /** H4 过桥：我方总手数 ≤ 该值视为急需过桥（否则要求打出后减少自身小牌数 S） */
+  readonly h4BridgeMaxOwnHands: number;
   readonly h7BombRestrictAboveHands: number; // H7：R_left > 该值时领出剔除炸弹类
 
   // 4.3 领出打分
@@ -108,10 +112,13 @@ export interface AIConfig {
 
   // 4.4 跟牌打分与 pass
   readonly followLeadValueTau: number; // τ：pWin(a) 换算成领出权价值
-  readonly followBreakComboPenalty: number; // κ：被拆掉的组合数惩罚
+  readonly followBreakComboPenalty: number; // κ：被拆掉的组合数惩罚（默认 0.25，避免与 HandScore 差值双重重罚）
+  readonly followBrokenHalfControlFactor: number; // 被拆组合剩余部分仍含 isMaster 控制牌时，该组合拆牌惩罚的倍率（默认 0.5 = 减半）
   readonly followBreakBombPenalty: number; // κ_bomb：拆掉炸弹的惩罚
   readonly followOvershootPenalty: number; // ε：点数超出最小可压的惩罚
   readonly followPartnerPenalty: number; // π：压对家牌的惩罚
+  /** H4 过桥候选的 π 倍率（对家牌多且出非 master 小牌时降低压对家惩罚，让非控制小牌可顺手过桥） */
+  readonly followPartnerBridgePenaltyMultiplier: number;
   readonly followThreatUrgentBonus: number; // 压住剩 ≤ threatUrgentCards 张对手的加分
   readonly followThreatWarningBonus: number; // 压住剩 ≤ followThreatMaxCards 张对手的加分
   readonly followThreatMaxCards: number;
@@ -119,6 +126,10 @@ export interface AIConfig {
   readonly followPassRiskMaxOpponentCards: number;
   readonly followPassRiskBigCombo: number; // pass 风险：对手刚出 ≥ followPassRiskBigComboMinSize 张牌
   readonly followPassRiskBigComboMinSize: number;
+  /** pass 风险：对手高控牌型（单/对/三 达到 isMaster 或点数 ≥ 级牌）的基础失权风险加分 */
+  readonly followPassRiskControlBonus: number;
+  /** pass 风险：高控牌型达到 isMaster 时的额外加分（与基础相加） */
+  readonly followPassRiskControlMasterBonus: number;
   readonly followCandidateLimit: number; // 候选预筛上限
   readonly followFullDecomposeMaxCards: number; // 候选评估：剩余手牌 ≤ 该值用完整 decompose，否则用 greedyDecompose 控制耗时
   readonly followPreselectInDecompBonus: number; // 预筛：属于最优拆法的加分
@@ -234,6 +245,8 @@ export const DEFAULT_AI_CONFIG: Readonly<AIConfig> = Object.freeze({
   h2OpponentCards: 1,
   h3OpponentCards: 2,
   h4PartnerExceptionNextMaxCards: 2,
+  h4PartnerBridgeMinCards: 8,
+  h4BridgeMaxOwnHands: 5,
   h7BombRestrictAboveHands: 2,
   leadSizeWeight: 1.0,
   leadPowerPenalty: 0.35,
@@ -246,10 +259,12 @@ export const DEFAULT_AI_CONFIG: Readonly<AIConfig> = Object.freeze({
   leadSupportOneBonus: 4.0,
   leadSupportTwoBonus: 2.0,
   followLeadValueTau: 0.8,
-  followBreakComboPenalty: 0.8,
+  followBreakComboPenalty: 0.25,
+  followBrokenHalfControlFactor: 0.5,
   followBreakBombPenalty: 3.0,
   followOvershootPenalty: 0.15,
   followPartnerPenalty: 2.0,
+  followPartnerBridgePenaltyMultiplier: 0.25,
   followThreatUrgentBonus: 4.0,
   followThreatWarningBonus: 2.0,
   followThreatMaxCards: 3,
@@ -257,6 +272,8 @@ export const DEFAULT_AI_CONFIG: Readonly<AIConfig> = Object.freeze({
   followPassRiskMaxOpponentCards: 2,
   followPassRiskBigCombo: 0.5,
   followPassRiskBigComboMinSize: 5,
+  followPassRiskControlBonus: 0.7,
+  followPassRiskControlMasterBonus: 0.3,
   followCandidateLimit: 12,
   followFullDecomposeMaxCards: 14,
   followPreselectInDecompBonus: 5.0,
