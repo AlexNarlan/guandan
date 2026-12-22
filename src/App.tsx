@@ -11,6 +11,8 @@ import {
 } from './core/GameRound';
 import type { RoundResult, TeamLevels } from './core/GameRound';
 import { playedCardsFromEvents } from './core/CardCounter';
+import { buildRoundExport } from './core/RoundExport';
+import { lastCompletedTrick } from './core/TrickHistory';
 import { decompositionToGroups, groupCardsKey } from './core/PatternSorter';
 import type { HandGroup } from './core/PatternSorter';
 import { findSmartHintPlays, smartHintLabel } from './core/SmartHint';
@@ -50,6 +52,7 @@ import { TributeDialog } from './components/TributeDialog';
 import { BOMB_TIER } from './core/types';
 import type { Card, EvaluatedHand, Level, PatternKind } from './core/types';
 import { isMuted, playSound, toggleMuted } from './utils/sound';
+import { downloadTextFile } from './utils/download';
 import { DEFAULT_PLAN_LABEL, nextSortSelection, resolvePlanSelection } from './utils/planSelection';
 
 /** 理牌模式：按大小排序 / 智能理牌（推荐方案 1..N 循环切换） */
@@ -454,6 +457,8 @@ export default function App() {
   const playedCards = round ? playedCardsFromEvents(round.events) : [];
   /** 还贡 / 挑牌阶段新一局尚未开打，没有已出明牌 */
   const strategyPlayedCards = tributePending ? [] : playedCards;
+  /** 上一轮（最近一墩已结束）出牌摘要：与当前轮并存展示在中央舞台（还贡 / 挑牌阶段不展示） */
+  const previousTrick = round && !tributePending ? lastCompletedTrick(round.events) : null;
 
   // 已锁定牌组：只保留仍完整存在于当前手牌中的组（打出 / 新一局后自动清理）
   const handIds = new Set(hand.map((card) => card.id));
@@ -866,6 +871,36 @@ export default function App() {
     playSound('select');
   }
 
+  /**
+   * 【📥 导出对局记录】：把当前局的完整出牌流水（局数 / 级牌 / 四家座位 / 出牌 / Pass /
+   * 接风 / 名次结算）导出为 .txt，文件尾部附带完整机器可读 JSON，方便拷出复盘分析。
+   */
+  function handleExportRound() {
+    const latest = gameRef.current;
+    if (!latest) return;
+    const roundEvents = latest.round.events;
+    const bundle = buildRoundExport({
+      roundNumber: latest.roundNumber,
+      level: latest.level,
+      teamLevels: latest.teamLevels,
+      events: roundEvents,
+      result: latest.round.result,
+      handCounts: {
+        north: latest.round.handSizeOf('north'),
+        east: latest.round.handSizeOf('east'),
+        south: latest.round.handSizeOf('south'),
+        west: latest.round.handSizeOf('west'),
+      },
+    });
+    const saved = downloadTextFile(bundle.fileName, bundle.text);
+    setToast(
+      saved
+        ? `已导出 ${bundle.fileName}（含 ${roundEvents.length} 条流水与完整 JSON）`
+        : '当前环境不支持文件下载，无法导出对局记录',
+    );
+    playSound('select');
+  }
+
   /** 【重新开始】：回到第 1 局、双方均打 2 */
   function handleRestart() {
     const next = startFirstRound(1, '2', INITIAL_TEAM_LEVELS);
@@ -973,6 +1008,7 @@ export default function App() {
         currentTurn={tributePending ? HUMAN_SEAT : round.currentTurn}
         lastPlay={tributePending ? null : lastPlay}
         lastMoveBy={tributePending ? null : round.lastMoveBy}
+        previousTrick={previousTrick}
         activities={boardActivities}
         handCounts={boardHandCounts}
         finishedOrder={tributePending ? [] : round.finishedOrder}
@@ -991,6 +1027,7 @@ export default function App() {
         smartSelect={smartSelectOn}
         onToggleSmartSelect={() => setSmartSelectOn((on) => !on)}
         onRestart={handleRestart}
+        onExportRound={handleExportRound}
         showcase={ceremony}
         onSkipShowcase={handleSkipShowcase}
         tributePanel={tributePanel}
@@ -1040,6 +1077,7 @@ export default function App() {
           result={game.result}
           onNextRound={handleNextRound}
           onRestart={handleRestart}
+          onExport={handleExportRound}
         />
       ) : null}
 
@@ -1059,9 +1097,11 @@ interface ResultOverlayProps {
   result: RoundResult;
   onNextRound: () => void;
   onRestart: () => void;
+  /** 【📥 导出本局记录】：导出本局完整出牌流水（文本明细 + 尾部机器可读 JSON） */
+  onExport: () => void;
 }
 
-function ResultOverlay({ result, onNextRound, onRestart }: ResultOverlayProps) {
+function ResultOverlay({ result, onNextRound, onRestart, onExport }: ResultOverlayProps) {
   const humanWon = result.winningTeam === teamOf(HUMAN_SEAT);
   const rows: Array<{ label: string; seat: Seat }> = result.isDoubleDown
     ? [
@@ -1133,6 +1173,17 @@ function ResultOverlay({ result, onNextRound, onRestart }: ResultOverlayProps) {
               </button>
             </>
           )}
+        </div>
+
+        <div className="result-panel__export-row">
+          <button
+            type="button"
+            className="result-export"
+            onClick={onExport}
+            title="导出本局出牌流水明细（文本 + 尾部完整机器可读 JSON）"
+          >
+            📥 导出本局记录
+          </button>
         </div>
       </div>
     </div>

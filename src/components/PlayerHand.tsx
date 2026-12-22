@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import type { Card, Level } from '../core/types';
+import { seatLabel } from '../core/Deck';
 import { groupCardsKey } from '../core/PatternSorter';
 import type { HandGroup } from '../core/PatternSorter';
 import {
@@ -373,8 +374,9 @@ export function PlayerHand({
   return (
     <div className="player-hand">
       <div className="player-hand__bar">
-        <span className="player-hand__you" title="你 · 当前手牌张数">
-          你 · 余 <strong>{cards.length}</strong> 张
+        <span className="player-hand__you" title="南家（你）· 当前手牌张数">
+          <span className="seat__badge">{seatLabel('south')}</span>你 · 余{' '}
+          <strong>{cards.length}</strong> 张
         </span>
         <span className={`player-hand__hint player-hand__hint--${hintTone}`}>{hint}</span>
         <div className="player-hand__actions">

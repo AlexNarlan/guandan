@@ -47,9 +47,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  /* 以牌桌中心为基准避让北家（北家最宽 320px → 半宽 160px），绝不侵占北家地盘 */
-  width: calc(50% - 170px);
-  max-width: calc(50% - 170px);
+  /* 以牌桌中心为基准避让北家（北家最宽 320px → 半宽 160px；胶囊放大 30% 后额外留白），绝不侵占北家地盘 */
+  width: calc(50% - 220px);
+  max-width: calc(50% - 220px);
   min-width: 0;
   pointer-events: none;
 }
@@ -70,9 +70,22 @@
 .table-topleft__group {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  flex-wrap: nowrap;
+  gap: 3px;
+  flex-wrap: wrap;
   min-width: 0;
+}
+
+/* 左上角胶囊信息（南北 打X / 东西 打Y / 第X局 · 打Y / 逢人配 ♥Y）：
+   文字字号与徽章内边距整体增大约 30%，手机屏幕上也清晰醒目 */
+.table-topleft .level-badge,
+.table-topleft .chip {
+  font-size: 14.5px;
+  padding: 3px 7px;
+  line-height: 1.4;
+}
+
+.table-topleft .level-badge {
+  border-radius: 10px;
 }
 
 /* 两组信息之间保持自适应弹性距离（空间不足时收缩，绝不挤压北家） */
@@ -251,6 +264,29 @@
   border-color: rgba(255, 160, 130, 0.85);
 }
 
+/* 【📥 导出对局记录】：导出完整出牌流水（文本明细 + 尾部机器可读 JSON） */
+.settings-export {
+  width: 100%;
+  margin-top: 2px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(127, 209, 255, 0.55);
+  background: rgba(127, 209, 255, 0.14);
+  color: #d7f2ff;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.settings-export:hover {
+  background: rgba(127, 209, 255, 0.26);
+  border-color: rgba(127, 209, 255, 0.85);
+}
+
 /* ---- 桌面与座次 ---- */
 
 .table-felt {
@@ -270,21 +306,15 @@
   padding: 8px 10px 2px;
 }
 
+/* 玩家座位直接融入绿呢桌面：无底色、无边框、无投影（名字 / 余牌 / 明牌直接裸露在台面上） */
 .seat {
   position: relative;
-  background: rgba(0, 0, 0, 0.32);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
-  padding: 4px 7px;
+  padding: 2px 2px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-height: 0;
   min-width: 0;
-  transition:
-    border-color 0.2s ease,
-    background 0.2s ease,
-    box-shadow 0.2s ease;
 }
 
 .seat--north {
@@ -305,12 +335,12 @@
   width: 100%;
 }
 
-.seat--active {
-  border-color: #f6c453;
-  background: rgba(246, 196, 83, 0.14);
-  box-shadow:
-    0 0 0 1px rgba(246, 196, 83, 0.55),
-    0 0 24px rgba(246, 196, 83, 0.35);
+/* 当前出牌方：不加底色 / 边框 / 投影，仅用文字高亮 + 指示箭头提示 */
+.seat--active .seat__line {
+  color: #ffe8b0;
+  text-shadow:
+    0 0 10px rgba(246, 196, 83, 0.75),
+    0 1px 3px rgba(0, 0, 0, 0.6);
 }
 
 .seat--finished {
@@ -324,7 +354,26 @@
   min-width: 0;
 }
 
-/* 极简单行座次信息：AI · 余 27 张 / 你 · 余 27 张（名次出来追加 · 头游） */
+/* 方位圆圈小徽章：北 / 东 / 南 / 西，置于「AI」或「你」前方 */
+.seat__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  border-radius: 50%;
+  border: 1px solid rgba(246, 196, 83, 0.6);
+  background: rgba(4, 16, 11, 0.42);
+  color: #ffe8b0;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0;
+  vertical-align: -2px;
+}
+
+/* 极简单行座次信息：[北] AI · 余 27 张 / [南] 你 · 余 27 张（名次出来追加 · 头游） */
 .seat__line {
   font-size: 12px;
   font-weight: 700;
@@ -333,11 +382,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
   letter-spacing: 0.2px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
-.seat--active .seat__line {
-  color: #ffe8b0;
-}
 
 .seat__activity {
   min-height: 24px;
@@ -554,6 +601,91 @@
 
 .table-check__cards .card + .card {
   margin-left: -36px;
+}
+
+/* 当前轮出牌（进行中）：100% 不透明度正常高亮显示 */
+.table-check__current {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* 上一轮出牌（已结束牌墩）：半透明紧凑行保留在当前轮上方，不再一墩结束就被清空 */
+.table-check__previous {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding-bottom: 4px;
+  margin-bottom: 2px;
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.16);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.table-check__previous-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.table-check__previous-tag {
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffe8b0;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.table-check__previous-jiefeng {
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid rgba(155, 232, 176, 0.55);
+  background: rgba(155, 232, 176, 0.16);
+  color: #c8f5d4;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.table-check__previous-cards {
+  display: inline-flex;
+  align-items: center;
+}
+
+.table-check__previous-cards .card + .card {
+  margin-left: -11px;
+}
+
+.table-check__previous-plays {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 1px 8px;
+  max-width: 100%;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: #d7e8dd;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-check__previous-seat {
+  white-space: nowrap;
+}
+
+.table-check__previous-seat--pass {
+  color: #9fb8aa;
+  font-weight: 500;
 }
 
 .table-check__empty {
@@ -1199,6 +1331,34 @@
   margin-top: 10px;
 }
 
+/* 结算面板下方紧凑的【📥 导出本局记录】按钮 */
+.result-panel__export-row {
+  display: flex;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+.result-export {
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(127, 209, 255, 0.55);
+  background: rgba(127, 209, 255, 0.14);
+  color: #d7f2ff;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.result-export:hover {
+  background: rgba(127, 209, 255, 0.26);
+  border-color: rgba(127, 209, 255, 0.85);
+}
+
 /* ---- 合规记牌器（右上角，展开为紧凑 3 列 × 5 行） ---- */
 
 .card-counter {
@@ -1251,16 +1411,16 @@
 
 .card-counter__list {
   list-style: none;
-  width: 162px;
+  width: 178px;
   margin: 3px 0 0;
   padding: 3px 0 0;
   display: grid;
-  /* 4 列 × 4 行（15 项按列填充）：每列行数更少，列间距 3px → 9px（+200%）更通透 */
+  /* 4 列 × 4 行（15 项按列填充）：列间距 8px 明显大于单列内「牌名 ↔ 数字」的 4px 间距 */
   grid-template-columns: repeat(4, minmax(0, 1fr));
   grid-template-rows: repeat(4, auto);
   grid-auto-flow: column;
-  column-gap: 9px;
-  row-gap: 1px;
+  column-gap: 8px;
+  row-gap: 2px;
   border-top: 1px dashed rgba(255, 255, 255, 0.16);
 }
 
@@ -1268,30 +1428,33 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  /* 牌面符号与剩余数字紧贴：原 2px 间距缩减约 2/3 */
-  gap: 1px;
+  /* 牌名与张数之间留出 4px 呼吸空间（列间距 8px 仍是它的 2 倍） */
+  gap: 4px;
   padding: 1px 2px;
   border-radius: 4px;
-  color: #cfe3d6;
+  color: #cbd5e1;
   font-size: 10px;
-  line-height: 1.3;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
 
+/* 重点牌（大小王 / A / K / 级牌）：只加淡金底 + 加粗，牌名颜色保持统一浅灰白 */
 .card-counter__item--highlight {
-  color: #ffd76a;
   font-weight: 800;
   background: rgba(246, 196, 83, 0.12);
 }
 
-.card-counter__item--empty {
-  opacity: 0.42;
-}
-
+/* 牌名列：统一优雅清晰的浅灰白 #cbd5e1（级牌保留金色「级」标）；
+   固定牌名宽度（2.4em）并右对齐 → 同一列的数字起点严格纵向对齐，
+   且「牌名 ↔ 数字」恒定贴邻 4px，远小于列与列之间的间距 */
 .card-counter__rank {
+  flex: 0 0 auto;
+  width: 2.4em;
   display: inline-flex;
   align-items: baseline;
+  justify-content: flex-end;
   gap: 1px;
+  color: #cbd5e1;
   white-space: nowrap;
 }
 
@@ -1305,8 +1468,21 @@
   font-weight: 800;
 }
 
+/* 剩余张数列：统一鲜明亮青色的等宽数字（tabular-nums），列内严格纵向对齐 */
 .card-counter__count {
+  flex: 0 0 auto;
+  color: #67e8f9;
   font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 已出完（0 张）：牌名与数字均保持低调暗灰 */
+.card-counter__item--empty .card-counter__rank {
+  color: #8b98a6;
+}
+
+.card-counter__item--empty .card-counter__count {
+  color: #64748b;
 }
 
 /* ---- 进贡交互弹窗 ---- */
@@ -1834,6 +2010,14 @@
     font-size: 11px;
   }
 
+  .seat__badge {
+    width: 14px;
+    height: 14px;
+    margin-right: 3px;
+    font-size: 9px;
+    vertical-align: -1px;
+  }
+
   .table-center__banner {
     display: none;
   }
@@ -1907,6 +2091,11 @@
     padding: 3px 8px;
   }
 
+  .settings-export {
+    font-size: 10.5px;
+    padding: 3px 8px;
+  }
+
   .table-felt {
     grid-template-columns: minmax(74px, 1fr) minmax(0, 2.4fr) minmax(74px, 1fr);
     gap: 3px;
@@ -1914,9 +2103,8 @@
   }
 
   .seat {
-    padding: 2px 5px;
+    padding: 1px 3px;
     gap: 1px;
-    border-radius: 8px;
   }
 
   .seat--north {
@@ -1935,6 +2123,14 @@
 
   .seat__line {
     font-size: 10.5px;
+  }
+
+  .seat__badge {
+    width: 13px;
+    height: 13px;
+    margin-right: 3px;
+    font-size: 8.5px;
+    vertical-align: -1px;
   }
 
   .seat__activity {
@@ -2070,11 +2266,46 @@
     font-size: 9px;
   }
 
+  /* 矮屏下左上角胶囊同样保持放大 30%（9px → 12px） */
+  .table-topleft .level-badge,
+  .table-topleft .chip {
+    font-size: 12px;
+    padding: 2px 5px;
+  }
+
   .table-check {
     min-height: 44px;
     gap: 3px;
     padding: 3px 5px;
     border-radius: 9px;
+  }
+
+  .table-check__current {
+    gap: 3px;
+  }
+
+  .table-check__previous {
+    gap: 1px;
+    padding-bottom: 2px;
+    margin-bottom: 1px;
+  }
+
+  .table-check__previous-tag {
+    font-size: 9.5px;
+  }
+
+  .table-check__previous-jiefeng {
+    font-size: 8px;
+    padding: 0 4px;
+  }
+
+  .table-check__previous-cards .card + .card {
+    margin-left: -8px;
+  }
+
+  .table-check__previous-plays {
+    gap: 0 5px;
+    font-size: 8.5px;
   }
 
   .table-check__title {
@@ -2306,15 +2537,16 @@
   }
 
   .card-counter__list {
-    width: 132px;
+    width: 152px;
     margin: 2px 0 0;
     padding: 2px 0 0;
-    /* 4 列紧凑排布：列间距 2px → 6px（+200%） */
+    /* 矮屏：列间距 6px 仍为单列内牌名↔数字间距（2px）的 3 倍 */
     column-gap: 6px;
     row-gap: 1px;
   }
 
   .card-counter__item {
+    gap: 2px;
     font-size: 8.5px;
     line-height: 1.15;
     padding: 0 1px;
@@ -2393,11 +2625,25 @@
     font-size: 12px;
     border-radius: 8px;
   }
+
+  .result-panel__export-row {
+    margin-top: 5px;
+  }
+
+  .result-export {
+    padding: 3px 10px;
+    font-size: 10.5px;
+  }
 }
 
 /* 极矮屏（部分 iPhone 横屏 375 ~ 430px 高）：再隐藏次要状态说明，优先保住牌桌与手牌 */
 @media (max-height: 430px) {
   .table-center__banner {
+    display: none;
+  }
+
+  /* 极矮屏：上一轮只保留醒目标签 + 赢牌迷你牌面，隐藏逐家明细行以保住当前轮牌面 */
+  .table-check__previous-plays {
     display: none;
   }
 }
@@ -2413,10 +2659,7 @@
 
 .seat__monitor {
   margin-top: 2px;
-  padding: 2px 3px 3px;
-  border-radius: 7px;
-  border: 1px solid rgba(246, 196, 83, 0.38);
-  background: rgba(4, 16, 11, 0.56);
+  padding: 2px 2px 3px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2638,7 +2881,6 @@
   .seat__monitor {
     margin-top: 1px;
     padding: 1px 2px 2px;
-    border-radius: 5px;
     gap: 1px;
   }
 

@@ -5,6 +5,8 @@ import type { Seat } from '../core/Deck';
 import { seatLabel, sortHand } from '../core/Deck';
 import { describeHand, formatLevelStatus } from '../core/GameRound';
 import type { TeamLevels } from '../core/GameRound';
+import { trickSeatEntries } from '../core/TrickHistory';
+import type { TrickSummary } from '../core/TrickHistory';
 import type { TributeExchange } from '../core/TributeManager';
 import { AI_TIER_LABELS, AI_TIER_OPTIONS } from '../core/ai_v2/difficulty';
 import type { AiTier } from '../core/ai_v2/difficulty';
@@ -38,6 +40,8 @@ export interface GameBoardProps {
   /** 桌面当前最大牌型（Last Valid Move）；null 表示本墩尚未有人出牌 */
   lastPlay: EvaluatedHand | null;
   lastMoveBy: Seat | null;
+  /** 上一轮（最近一墩已结束）出牌摘要：与当前轮并存展示，避免新墩开始后忘记上一轮谁赢的 */
+  previousTrick: TrickSummary | null;
   activities: Record<Seat, SeatAction>;
   handCounts: Record<Seat, number>;
   finishedOrder: readonly Seat[];
@@ -58,6 +62,8 @@ export interface GameBoardProps {
   onToggleSmartSelect: () => void;
   /** 重新开始新一牌局（回到第 1 局、双方打 2） */
   onRestart: () => void;
+  /** 【📥 导出对局记录】：把当前局完整出牌流水导出为 .txt（尾部附机器可读 JSON） */
+  onExportRound: () => void;
   /** 进贡 / 还贡桌面展示（非 null 时在牌桌中央展示交接牌面并等待 2.5~3 秒） */
   showcase: TributeShowcaseData | null;
   onSkipShowcase: () => void;
@@ -235,6 +241,7 @@ function SeatPanel({
     >
       <div className="seat__head">
         <span className="seat__line">
+          <span className="seat__badge">{seatLabel(seat)}</span>
           {isHuman ? '你' : 'AI'} · 余 {handCount} 张
           {finishedPosition !== null ? ` · ${POSITION_LABELS[finishedPosition]}` : ''}
         </span>
@@ -283,6 +290,7 @@ export function GameBoard({
   currentTurn,
   lastPlay,
   lastMoveBy,
+  previousTrick,
   activities,
   handCounts,
   finishedOrder,
@@ -297,6 +305,7 @@ export function GameBoard({
   smartSelect,
   onToggleSmartSelect,
   onRestart,
+  onExportRound,
   showcase,
   onSkipShowcase,
   tributePanel,
@@ -324,6 +333,9 @@ export function GameBoard({
       return { ...prev, [seat]: MONITOR_VIEW_MODES[nextIndex] };
     });
   };
+  /** 上一轮（已结束牌墩）的赢牌与各家出牌 / 不出：与当前轮并存展示在半透明紧凑行中 */
+  const previousWinningPlay = previousTrick?.winningPlay ?? null;
+  const previousSeatLines = previousTrick ? trickSeatEntries(previousTrick) : [];
   return (
     <div className="table-wrap">
       {/* 左上角：菜单按钮 + 原中央两侧信息（队伍级数 / 局数与逢人配）横向收纳为紧凑胶囊徽章 */}
@@ -443,6 +455,14 @@ export function GameBoard({
           </div>
           <button
             type="button"
+            className="settings-export"
+            onClick={onExportRound}
+            title="导出当前局的完整出牌流水（文本明细 + 文件尾部机器可读 JSON），方便拷出复盘分析"
+          >
+            📥 导出对局记录
+          </button>
+          <button
+            type="button"
             className="settings-restart"
             onClick={() => {
               setSettingsOpen(false);
@@ -546,24 +566,71 @@ export function GameBoard({
             </div>
           ) : (
             <div className="table-check">
-              {lastPlay && lastMoveBy ? (
-                <>
-                  <div className="table-check__title">
-                    {seatLabel(lastMoveBy)} 的 {describeHand(lastPlay)}
+              {previousWinningPlay && previousTrick ? (
+                <div
+                  className="table-check__previous"
+                  role="group"
+                  aria-label="上一轮（已结束牌墩）出牌记录"
+                >
+                  <div className="table-check__previous-head">
+                    <span className="table-check__previous-tag">
+                      上一轮：{seatLabel(previousWinningPlay.seat)}{' '}
+                      {describeHand(previousWinningPlay.hand)}
+                    </span>
+                    {previousTrick.jiefeng ? (
+                      <span className="table-check__previous-jiefeng">接风</span>
+                    ) : null}
+                    <span className="table-check__previous-cards">
+                      {previousWinningPlay.cards.map((card) => (
+                        <CardComponent
+                          key={card.id}
+                          card={card}
+                          level={level}
+                          size="sm"
+                          className="card--mini"
+                        />
+                      ))}
+                    </span>
                   </div>
-                  <div className="table-check__cards">
-                    {lastPlay.cards.map((card) => (
-                      <CardComponent key={card.id} card={card} level={level} size="md" />
+                  <div className="table-check__previous-plays">
+                    {previousSeatLines.map((entry) => (
+                      <span
+                        key={entry.seat}
+                        className={`table-check__previous-seat${
+                          entry.play === null ? ' table-check__previous-seat--pass' : ''
+                        }`}
+                      >
+                        {seatLabel(entry.seat)}{' '}
+                        {entry.play
+                          ? describeHand(entry.play.hand)
+                          : entry.passed
+                            ? '不出'
+                            : '未出牌'}
+                      </span>
                     ))}
                   </div>
-                </>
-              ) : (
-                <div className="table-check__empty">
-                  {currentTurn === 'south'
-                    ? '轮到你领出，请点击手牌选择'
-                    : `等待 ${seatLabel(currentTurn)} 领出`}
                 </div>
-              )}
+              ) : null}
+              <div className="table-check__current">
+                {lastPlay && lastMoveBy ? (
+                  <>
+                    <div className="table-check__title">
+                      {seatLabel(lastMoveBy)} 的 {describeHand(lastPlay)}
+                    </div>
+                    <div className="table-check__cards">
+                      {lastPlay.cards.map((card) => (
+                        <CardComponent key={card.id} card={card} level={level} size="md" />
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="table-check__empty">
+                    {currentTurn === 'south'
+                      ? '轮到你领出，请点击手牌选择'
+                      : `等待 ${seatLabel(currentTurn)} 领出`}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
