@@ -10,15 +10,20 @@
  *   66  other_unseen_cards     54  未见牌（两副牌每槽 2 张 − 我的当前手牌 − 全部已出牌）
  *   120 last_action            54  最近一次全场动作（无动作 → 全 -1；最近动作为 PASS → 全 0）
  *   174 last_teammate_action   54  队友最近一次动作（无 / 队友已出完 / 最近为 PASS → 全 -1）
- *   228 down_played_cards      54  下家已出牌累计
- *   282 teammate_played_cards  54  对家已出牌累计
- *   336 up_played_cards        54  上家已出牌累计
+ *   228 down_played_cards      54  下家已出牌累计（未行动 → 全 0；只 PASS → 全 -1）
+ *   282 teammate_played_cards  54  对家已出牌累计（同上三种状态）
+ *   336 up_played_cards        54  上家已出牌累计（同上三种状态）
  *   390 down_cards_left        28  下家剩余张数 one-hot（下标 0..27）
  *   418 teammate_cards_left    28  对家剩余张数 one-hot
  *   446 up_cards_left          28  上家剩余张数 one-hot
- *   474 self_level             13  己方级牌 one-hot（2..A → 0..12）
- *   487 opponent_level         13  敌方级牌 one-hot
- *   500 current_level          13  当前所打级牌 one-hot
+ *   474 self_level             13  己方级牌 one-hot（2..A → 0..12；默认取 observation.teamLevels 中观察者所在队伍的级数）
+ *   487 opponent_level         13  敌方级牌 one-hot（默认取 observation.teamLevels 中对手队伍的级数）
+ *   500 current_level          13  当前所打级牌 one-hot（observation.level）
+ *
+ * 三家已出牌累计的三种状态（严格对齐原版 Python danzero_agent.py）：
+ *   1. 该座位自本局开始从未轮到行动过        → 54 维全 0；
+ *   2. 已行动过，但迄今为止只 PASS（从未打出真牌） → 54 维全 -1（哨兵，等价 card2array([-1])）；
+ *   3. 已打出过至少一次真牌                  → 累加该座位全部非 PASS 出牌计数。
  *
  * 动作 54 维（encodeAction）：
  *   PASS → 全 0；出牌 → card2array(combo.cards)
@@ -96,7 +101,13 @@ const OFF_SELF_LEVEL = 474;
 const OFF_OPPONENT_LEVEL = 487;
 const OFF_CURRENT_LEVEL = 500;
 
-/** 级牌 / 敌方级牌覆盖项（单局对局三者通常相同；缺省均取 observation.level） */
+/**
+ * 级牌 / 敌方级牌显式覆盖项：
+ * - 缺省时自动读取 observation.teamLevels（双队独立级数）：按观察者所在队伍 selfTeam
+ *   取 [己方级数, 敌方级数]；
+ * - observation.teamLevels 缺省 / null 时退化为二者均等于 observation.level；
+ * - 显式传入的 selfLevel / opponentLevel 优先级最高（用于特殊场景 / 测试注入）。
+ */
 export interface DanZeroLevelContext {
   readonly selfLevel?: Level;
   readonly opponentLevel?: Level;
@@ -238,14 +249,54 @@ export function procUniversal(handCards: ArrayLike<number>, level: Level): Float
 /** 原版 Python 命名别名（proc_universal） */
 export const proc_universal = procUniversal;
 
-/** 某一座位已出牌的 54 维累计（按相对座位：1=下家 / 2=对家 / 3=上家） */
+/**
+ * 某一座位已出牌的 54 维累计（按相对座位：1=下家 / 2=对家 / 3=上家），
+ * 严格区分原版 Python danzero_agent.py 的三种状态：
+ * 1. 自本局开始从未轮到行动过（playHistory 无该座位记录）→ 全 0；
+ * 2. 已行动过但迄今为止只 PASS 过（记录存在且全部 combo === null）→ 全 -1 哨兵；
+ * 3. 已打出过至少一次真牌 → 累加该座位全部非 PASS 出牌计数（忽略其中的 PASS 记录）。
+ */
 function playedCardsOf(playHistory: readonly PlayRecord[], seat: Seat): Float32Array {
   const block = new Float32Array(DANZERO_CARD_SLOTS);
+  let acted = false;
+  let playedRealCards = false;
   for (const record of playHistory) {
-    if (record.seat !== seat || record.combo === null) continue;
+    if (record.seat !== seat) continue;
+    acted = true;
+    if (record.combo === null) continue;
+    playedRealCards = true;
     for (const card of record.combo.cards) block[cardSlotOf(card)] += 1;
   }
+  if (acted && !playedRealCards) block.fill(-1);
   return block;
+}
+
+/**
+ * 解析 [己方级数, 敌方级数]：
+ * 显式 levelContext 覆盖 > observation.teamLevels（按观察者所在队伍 selfTeam 取真实双队级数）
+ * > observation.level（双方均退化为当前主牌级数）。
+ */
+function resolveTeamLevels(
+  observation: Observation,
+  levelContext: DanZeroLevelContext,
+): { readonly selfLevel: Level; readonly opponentLevel: Level } {
+  const teams = observation.teamLevels ?? null;
+  const teamSelf =
+    teams === null
+      ? undefined
+      : teams.selfTeam === 'northSouth'
+        ? teams.northSouth
+        : teams.eastWest;
+  const teamOpponent =
+    teams === null
+      ? undefined
+      : teams.selfTeam === 'northSouth'
+        ? teams.eastWest
+        : teams.northSouth;
+  return {
+    selfLevel: levelContext.selfLevel ?? teamSelf ?? observation.level,
+    opponentLevel: levelContext.opponentLevel ?? teamOpponent ?? observation.level,
+  };
 }
 
 /** 剩余张数 one-hot（28 维，下标 = 剩余张数 0..27，越界钳制） */
@@ -325,9 +376,11 @@ export function encodeState(
   writeCountOneHot(state, OFF_TEAMMATE_LEFT, handCounts[2]);
   writeCountOneHot(state, OFF_UP_LEFT, handCounts[3]);
 
-  // 12~14) 己方 / 敌方 / 当前级牌 one-hot（13 × 3）
-  state[OFF_SELF_LEVEL + levelIndexOf(levelContext.selfLevel ?? observation.level)] = 1;
-  state[OFF_OPPONENT_LEVEL + levelIndexOf(levelContext.opponentLevel ?? observation.level)] = 1;
+  // 12~14) 己方 / 敌方 / 当前级牌 one-hot（13 × 3）：
+  // 默认按观察者所在队伍自动填入 observation.teamLevels 的真实双队级数
+  const { selfLevel, opponentLevel } = resolveTeamLevels(observation, levelContext);
+  state[OFF_SELF_LEVEL + levelIndexOf(selfLevel)] = 1;
+  state[OFF_OPPONENT_LEVEL + levelIndexOf(opponentLevel)] = 1;
   state[OFF_CURRENT_LEVEL + levelIndexOf(observation.level)] = 1;
 
   return state;

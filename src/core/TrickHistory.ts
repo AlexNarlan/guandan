@@ -8,6 +8,7 @@
  */
 
 import type { Card, EvaluatedHand } from './types';
+import { describeHand } from './GameRound';
 import type { RoundEvent } from './GameRound';
 import { SEATS } from './Deck';
 import type { Seat } from './Deck';
@@ -90,4 +91,20 @@ export function trickSeatEntries(trick: TrickSummary): TrickSeatEntry[] {
       passed: play === null && trick.passes.includes(seat),
     };
   });
+}
+
+/** 取某一座位在上一轮（已结束牌墩）的记录；无该座位记录时为 null */
+export function trickSeatEntryOf(trick: TrickSummary, seat: Seat): TrickSeatEntry | null {
+  return trickSeatEntries(trick).find((entry) => entry.seat === seat) ?? null;
+}
+
+/**
+ * 某一座位在上一轮（已结束牌墩）的动作文本摘要：
+ * 牌型描述（如「三带二 带 A」）/「不出」/「未出牌」；无该座位记录时为 null。
+ */
+export function trickSeatActionText(trick: TrickSummary, seat: Seat): string | null {
+  const entry = trickSeatEntryOf(trick, seat);
+  if (entry === null) return null;
+  if (entry.play) return describeHand(entry.play.hand);
+  return entry.passed ? '不出' : '未出牌';
 }

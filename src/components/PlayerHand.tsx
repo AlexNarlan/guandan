@@ -28,6 +28,14 @@ export interface PlayerHandProps {
   hintTone: 'info' | 'ok' | 'warn';
   /** 人类已出完牌、本局尚未结束的自动观战态（仅影响空手牌文案） */
   spectating?: boolean;
+  /**
+   * 南家最近两轮出牌摘要（文本）：
+   * - previousTurn：上一轮（已结束牌墩）该座位的出牌 / 不出；
+   * - currentTurn：本轮当前动作（出牌 / 不出）。
+   * 二者均缺省（undefined）时不展示；null 表示该轮暂无记录（展示「—」）。
+   */
+  previousTurn?: string | null;
+  currentTurn?: string | null;
   /** 理牌按钮文字（显示当前策略名 / 方案序号） */
   sortLabel: string;
   /** 智能理牌分组视图（当前推荐方案）；缺省时按 cards 顺序平铺 */
@@ -111,6 +119,8 @@ export function PlayerHand({
   hint,
   hintTone,
   spectating = false,
+  previousTurn,
+  currentTurn,
   sortLabel,
   groups,
   eligibleIds,
@@ -378,6 +388,22 @@ export function PlayerHand({
           <span className="seat__badge">{seatLabel('south')}</span>你 · 余{' '}
           <strong>{cards.length}</strong> 张
         </span>
+        {previousTurn !== undefined || currentTurn !== undefined ? (
+          <span className="player-hand__turns" aria-label="南家最近两轮出牌记录">
+            <span
+              className="player-hand__turn player-hand__turn--previous"
+              title="上一轮（已结束牌墩）的出牌记录"
+            >
+              上轮：{previousTurn ?? '—'}
+            </span>
+            <span
+              className="player-hand__turn player-hand__turn--current"
+              title="当前轮的出牌记录"
+            >
+              本轮：{currentTurn ?? '—'}
+            </span>
+          </span>
+        ) : null}
         <span className={`player-hand__hint player-hand__hint--${hintTone}`}>{hint}</span>
         <div className="player-hand__actions">
           <button

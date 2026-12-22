@@ -56,6 +56,7 @@ describe('前端接入 ai_v2（App.tsx 同款接线）', () => {
       'lastPlaySeat',
       'level',
       'playHistory',
+      'teamLevels',
       'tribute',
     ]);
   });

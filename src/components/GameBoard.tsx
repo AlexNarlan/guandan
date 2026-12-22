@@ -5,8 +5,8 @@ import type { Seat } from '../core/Deck';
 import { seatLabel, sortHand } from '../core/Deck';
 import { describeHand, formatLevelStatus } from '../core/GameRound';
 import type { TeamLevels } from '../core/GameRound';
-import { trickSeatEntries } from '../core/TrickHistory';
-import type { TrickSummary } from '../core/TrickHistory';
+import { trickSeatEntries, trickSeatEntryOf } from '../core/TrickHistory';
+import type { TrickSeatEntry, TrickSummary } from '../core/TrickHistory';
 import type { TributeExchange } from '../core/TributeManager';
 import { AI_TIER_LABELS, AI_TIER_OPTIONS } from '../core/ai_v2/difficulty';
 import type { AiTier } from '../core/ai_v2/difficulty';
@@ -206,6 +206,8 @@ interface SeatPanelProps {
   level: Level;
   active: boolean;
   activity: SeatAction;
+  /** 上一轮（已结束牌墩）该座位的出牌 / 不出记录；无则 null */
+  previousEntry: TrickSeatEntry | null;
   handCount: number;
   finishedPosition: number | null;
   revealedCards?: readonly Card[];
@@ -218,6 +220,7 @@ function SeatPanel({
   level,
   active,
   activity,
+  previousEntry,
   handCount,
   finishedPosition,
   revealedCards,
@@ -246,6 +249,33 @@ function SeatPanel({
           {finishedPosition !== null ? ` · ${POSITION_LABELS[finishedPosition]}` : ''}
         </span>
       </div>
+      {previousEntry ? (
+        <div className="seat__previous" aria-label={`${seatLabel(seat)} 上一轮出牌`}>
+          <span className="seat__previous-tag">上轮</span>
+          {previousEntry.play ? (
+            <>
+              <span className="seat__previous-cards">
+                {previousEntry.play.cards.map((card) => (
+                  <CardComponent
+                    key={card.id}
+                    card={card}
+                    level={level}
+                    size="sm"
+                    className="card--mini"
+                  />
+                ))}
+              </span>
+              <span className="seat__previous-label">
+                {describeHand(previousEntry.play.hand)}
+              </span>
+            </>
+          ) : (
+            <span className="seat__previous-pass">
+              {previousEntry.passed ? '不出' : '未出牌'}
+            </span>
+          )}
+        </div>
+      ) : null}
       <div className="seat__activity">
         {activity.kind === 'play' ? (
           <>
@@ -340,34 +370,18 @@ export function GameBoard({
     <div className="table-wrap">
       {/* 左上角：菜单按钮 + 原中央两侧信息（队伍级数 / 局数与逢人配）横向收纳为紧凑胶囊徽章 */}
       <div className="table-topleft">
-        <button
-          type="button"
-          className="corner-btn corner-btn--menu"
-          onClick={() => setSettingsOpen((open) => !open)}
-          aria-expanded={settingsOpen}
-          aria-label="掼蛋 · 菜单 / 设置"
-          title="掼蛋 · 菜单 / 设置"
-        >
-          <span aria-hidden="true">⚙</span> 掼蛋 · 设置 <span aria-hidden="true">▾</span>
-        </button>
-        <div className="table-topleft__badges" title={levelStatus} aria-label={levelStatus}>
-          <div className="table-topleft__group">
-            <span className="level-badge level-badge--ns">
-              南北 打{teamLevels.northSouth}
-            </span>
-            <span className="level-badge level-badge--ew">
-              东西 打{teamLevels.eastWest}
-            </span>
-          </div>
-          <span className="table-topleft__spring" aria-hidden="true" />
-          <div className="table-topleft__group">
-            <span className="chip chip--level">
-              第{roundNumber}局 · 打{level}
-            </span>
-            <span className="chip chip--wild">逢人配 ♥{level}</span>
-          </div>
-        </div>
-      </div>
+        {/* 菜单按钮与下拉面板共用同一锚点：面板绝对定位于按钮正下方，绝不遮挡按钮本身 */}
+        <div className="menu-anchor">
+          <button
+            type="button"
+            className="corner-btn corner-btn--menu"
+            onClick={() => setSettingsOpen((open) => !open)}
+            aria-expanded={settingsOpen}
+            aria-label="掼蛋 · 菜单 / 设置"
+            title="掼蛋 · 菜单 / 设置"
+          >
+            <span aria-hidden="true">⚙</span> 掼蛋 · 设置 <span aria-hidden="true">▾</span>
+          </button>
 
       {settingsOpen ? (
         <div className="settings-panel" role="dialog" aria-label="设置">
@@ -474,6 +488,25 @@ export function GameBoard({
           </button>
         </div>
       ) : null}
+        </div>
+        <div className="table-topleft__badges" title={levelStatus} aria-label={levelStatus}>
+          <div className="table-topleft__group">
+            <span className="level-badge level-badge--ns">
+              南北 打{teamLevels.northSouth}
+            </span>
+            <span className="level-badge level-badge--ew">
+              东西 打{teamLevels.eastWest}
+            </span>
+          </div>
+          <span className="table-topleft__spring" aria-hidden="true" />
+          <div className="table-topleft__group">
+            <span className="chip chip--level">
+              第{roundNumber}局 · 打{level}
+            </span>
+            <span className="chip chip--wild">逢人配 ♥{level}</span>
+          </div>
+        </div>
+      </div>
 
       <CardCounter level={level} playedCards={playedCards} myHand={myHand} />
 
@@ -487,6 +520,7 @@ export function GameBoard({
               level={level}
               active={currentTurn === seat}
               activity={activities[seat]}
+              previousEntry={previousTrick ? trickSeatEntryOf(previousTrick, seat) : null}
               handCount={handCounts[seat]}
               finishedPosition={
                 finishedOrder.indexOf(seat) === -1 ? null : finishedOrder.indexOf(seat)

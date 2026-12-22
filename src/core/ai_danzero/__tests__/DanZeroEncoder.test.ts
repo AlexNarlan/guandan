@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { cards } from '../../__tests__/helpers';
 import { evaluate } from '../../CardEvaluator';
+import { GameRound } from '../../GameRound';
 import { NORMAL_RANKS } from '../../types';
 import type { Card, Level, Suit } from '../../types';
-import { comboFromHand } from '../../ai_v2/adapter';
-import type { Combo, Observation, PlayRecord, Seat } from '../../ai_v2/types';
+import { comboFromHand, observeRound } from '../../ai_v2/adapter';
+import type {
+  Combo,
+  Observation,
+  ObservationTeamLevels,
+  PlayRecord,
+  Seat,
+} from '../../ai_v2/types';
 import {
   DANZERO_STATE_BLOCKS,
   card2array,
@@ -82,6 +89,7 @@ function observationOf(options: {
   readonly playHistory?: readonly PlayRecord[];
   readonly finishedOrder?: readonly Seat[];
   readonly level?: Level;
+  readonly teamLevels?: ObservationTeamLevels | null;
 }): Observation {
   return Object.freeze({
     hand: Object.freeze([...options.hand]),
@@ -97,6 +105,7 @@ function observationOf(options: {
     lastPlaySeat: null,
     finishedOrder: Object.freeze([...(options.finishedOrder ?? [])]),
     level: options.level ?? '2',
+    teamLevels: options.teamLevels ?? null,
     tribute: null,
   });
 }
@@ -254,12 +263,13 @@ describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
     // last_teammate_action：对家最近出牌 H6 → 槽位 16
     expect(state[174 + 16]).toBe(1);
     expect(sumBlock(state, 174, 54)).toBe(1);
-    // 下家已出牌 S3 × 2（槽位 5）；对家 H6（槽位 16）；上家只有 PASS → 全 0
+    // 下家已出牌 S3 × 2（槽位 5）；对家 H6（槽位 16）；上家只 PASS 过未出真牌 → 全 -1 哨兵
     expect(state[228 + 5]).toBe(2);
     expect(sumBlock(state, 228, 54)).toBe(2);
     expect(state[282 + 16]).toBe(1);
     expect(sumBlock(state, 282, 54)).toBe(1);
-    expect(sumBlock(state, 336, 54)).toBe(0);
+    expect(blockOf(state, 336, 54).every((value) => value === -1)).toBe(true);
+    expect(sumBlock(state, 336, 54)).toBe(-54);
     // 未见牌：2 - 手牌 - 已出牌（D5 / S3×2 / H6）
     expect(state[66 + 15]).toBe(1); // D5：已出 1 张
     expect(state[66 + 5]).toBe(0); // S3：已出 2 张
@@ -305,6 +315,85 @@ describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
     expect(state[474 + 3]).toBe(1); // 己方打 5
     expect(state[487 + 12]).toBe(1); // 敌方打 A
     expect(state[500 + 5]).toBe(1); // 当前打 7
+  });
+
+  it('三家已出牌累计三态：从未行动 → 全 0；只 PASS → 全 -1；出过真牌后忽略其 PASS 记录', () => {
+    const hand = cards('S9');
+    const history: PlayRecord[] = [
+      // 下家（1）：先 PASS → 出对 3 → 再 PASS → 已出过真牌，只累加真牌计数（忽略 PASS）
+      playRecord(1, null, 27),
+      playRecord(1, comboOf(['S3', 'C3'], '7'), 25),
+      playRecord(1, null, 25),
+      // 对家（2）：只 PASS 过、从未出真牌 → 全 -1 哨兵
+      playRecord(2, null, 27),
+      // 上家（3）：从未轮到行动（无记录）→ 全 0
+    ];
+    const state = encodeState(observationOf({ hand, level: '7', playHistory: history }));
+
+    expect(state[228 + 5]).toBe(1); // S3（槽位 1*4+1）
+    expect(state[228 + 6]).toBe(1); // C3（槽位 1*4+2）
+    expect(sumBlock(state, 228, 54)).toBe(2);
+    expect(blockOf(state, 282, 54).every((value) => value === -1)).toBe(true);
+    expect(sumBlock(state, 282, 54)).toBe(-54);
+    expect(sumBlock(state, 336, 54)).toBe(0);
+  });
+
+  it('复现「打 A（南北 A / 东西 2）：西领出 223344 → 北 PASS → 东手握 ♥34567 同花顺」：北家累计块全 -1，东家三段级数 = [2, A, A]', () => {
+    const west = cards('S2', 'C2', 'S3', 'C3', 'S4', 'C4', 'H9', 'H10');
+    const north = cards('S5', 'S6', 'C7', 'D8');
+    const east = cards('H3', 'H4', 'H5', 'H6', 'H7', 'S9');
+    const south = cards('D5', 'D6', 'C8', 'C9');
+    const round = new GameRound({
+      level: 'A',
+      roundNumber: 1,
+      hands: { north, south, east, west },
+      firstLead: 'west',
+      teamLevels: { northSouth: 'A', eastWest: '2' },
+    });
+    round.play('west', west.slice(0, 6)); // 西领出连对 223344
+    round.pass('north'); // 北 PASS，轮到东家
+
+    const observation = observeRound(round, 'east');
+    expect(observation.level).toBe('A');
+    expect(observation.teamLevels).toEqual({
+      northSouth: 'A',
+      eastWest: '2',
+      selfTeam: 'eastWest',
+    });
+
+    const state = encodeState(observation);
+    // 观察者 = 东家：0=东、1=南（下家）、2=西（对家）、3=北（上家）
+    // 北家只 PASS 过、从未打出真牌 → 上家累计块全 -1（不再错填为全 0）
+    expect(blockOf(state, 336, 54).every((value) => value === -1)).toBe(true);
+    expect(sumBlock(state, 336, 54)).toBe(-54);
+    // 南家从未轮到行动 → 下家累计块全 0
+    expect(sumBlock(state, 228, 54)).toBe(0);
+    // 西家（对家）已打出连对 223344 共 6 张 → 对家累计块合计 6
+    expect(sumBlock(state, 282, 54)).toBe(6);
+    // 后 39 维：己方（东西打 2）= 2 → 下标 0；敌方（南北打 A）= A → 下标 12；当前主牌 = A → 下标 12
+    expect(state[474 + 0]).toBe(1);
+    expect(state[487 + 12]).toBe(1);
+    expect(state[500 + 12]).toBe(1);
+    expect(sumBlock(state, 474, 39)).toBe(3);
+  });
+
+  it('teamLevels 自动填入三段级数：南北队观察者取 [A, 2, A]，显式 levelContext 仍可覆盖', () => {
+    const observation = observationOf({
+      hand: cards('S9'),
+      level: 'A',
+      teamLevels: { northSouth: 'A', eastWest: '2', selfTeam: 'northSouth' },
+    });
+
+    const auto = encodeState(observation);
+    expect(auto[474 + 12]).toBe(1); // 己方（南北）打 A
+    expect(auto[487 + 0]).toBe(1); // 敌方（东西）打 2
+    expect(auto[500 + 12]).toBe(1); // 当前主牌 A
+    expect(sumBlock(auto, 474, 39)).toBe(3);
+
+    const overridden = encodeState(observation, { selfLevel: '5', opponentLevel: 'K' });
+    expect(overridden[474 + 3]).toBe(1); // 显式覆盖：己方打 5
+    expect(overridden[487 + 11]).toBe(1); // 显式覆盖：敌方打 K
+    expect(overridden[500 + 12]).toBe(1); // 当前主牌仍取 observation.level
   });
 
   it('与黄金样本 opening_27_cards_single_candidate 交叉校验（除手工常量 universal 块）', () => {

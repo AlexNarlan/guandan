@@ -35,7 +35,11 @@ export interface DanZeroAgentOptions {
   readonly name?: string;
   /** 进还贡策略与「模型未就绪回退」所用的 ai_v2 配置（缺省 DEFAULT_AI_CONFIG） */
   readonly config?: AIConfig;
-  /** 己方 / 敌方级牌上下文（缺省三处级牌均取 observation.level） */
+  /**
+   * 己方 / 敌方级牌显式覆盖（可选）：缺省时由 encodeState 自动读取
+   * observation.teamLevels（双队独立级数，按观察者所在队伍取 [己方级数, 敌方级数]）；
+   * 仅在特殊场景需要强制指定时才传入。
+   */
   readonly levelContext?: (observation: Observation) => DanZeroLevelContext;
 }
 

@@ -12,7 +12,7 @@ import {
 import type { RoundResult, TeamLevels } from './core/GameRound';
 import { playedCardsFromEvents } from './core/CardCounter';
 import { buildRoundExport } from './core/RoundExport';
-import { lastCompletedTrick } from './core/TrickHistory';
+import { lastCompletedTrick, trickSeatActionText } from './core/TrickHistory';
 import { decompositionToGroups, groupCardsKey } from './core/PatternSorter';
 import type { HandGroup } from './core/PatternSorter';
 import { findSmartHintPlays, smartHintLabel } from './core/SmartHint';
@@ -162,6 +162,14 @@ function freshActivities(): Record<Seat, SeatAction> {
     south: { kind: 'idle' },
     west: { kind: 'idle' },
   };
+}
+
+/** 座位当前动作的文字摘要：出牌 → 牌型描述 / 不出 / 尚未行动 → null */
+function seatActionSummary(action: SeatAction | undefined | null): string | null {
+  if (!action) return null;
+  if (action.kind === 'play') return describeHand(action.hand);
+  if (action.kind === 'pass') return '不出';
+  return null;
 }
 
 /**
@@ -459,6 +467,10 @@ export default function App() {
   const strategyPlayedCards = tributePending ? [] : playedCards;
   /** 上一轮（最近一墩已结束）出牌摘要：与当前轮并存展示在中央舞台（还贡 / 挑牌阶段不展示） */
   const previousTrick = round && !tributePending ? lastCompletedTrick(round.events) : null;
+  /** 南家最近两轮出牌摘要：本轮当前动作 + 上一轮动作，供手牌工具条并列展示 */
+  const southCurrentTurn = tributePending ? null : seatActionSummary(game?.activities.south);
+  const southPreviousTurn =
+    !tributePending && previousTrick ? trickSeatActionText(previousTrick, HUMAN_SEAT) : null;
 
   // 已锁定牌组：只保留仍完整存在于当前手牌中的组（打出 / 新一局后自动清理）
   const handIds = new Set(hand.map((card) => card.id));
@@ -1051,6 +1063,8 @@ export default function App() {
           hint={spectating ? '你已出完牌 · 观战中：剩余玩家继续争夺名次' : hintText}
           hintTone={spectating ? 'info' : hintTone}
           spectating={spectating}
+          previousTurn={tributePending ? undefined : southPreviousTurn}
+          currentTurn={tributePending ? undefined : southCurrentTurn}
           sortLabel={sortLabel}
           groups={sortMode === 'plan' ? planGroups : undefined}
           eligibleIds={eligibleIds}

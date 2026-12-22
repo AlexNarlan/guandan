@@ -16,12 +16,14 @@ import { collectHintPlays } from '../HintEngine';
 import { selectTributeCard } from '../GameRound';
 import type { GameRound } from '../GameRound';
 import { returnableCards } from '../TributeManager';
+import { teamOf } from '../Deck';
 import type { Seat as EngineSeat } from '../Deck';
 import { ENGINE_SEAT_ORDER, engineSeatOf, relativeSeatOf } from './seats';
 import type {
   Combo,
   ComboType,
   Observation,
+  ObservationTeamLevels,
   PlayRecord,
   Seat,
   TributeObservation,
@@ -288,6 +290,14 @@ export function observeRound(
     round.finishedOrder.map((seat) => relativeSeatOf(seat, viewer)),
   );
 
+  // 双队独立级数（公开信息）：直接透传 GameRound 上真实的南北队 / 东西队级数，
+  // 并按观察者所在队伍标记 selfTeam（供 DanZero 编码器自动填入己方 / 敌方级数）。
+  const teamLevels: ObservationTeamLevels = Object.freeze({
+    northSouth: round.teamLevels.northSouth,
+    eastWest: round.teamLevels.eastWest,
+    selfTeam: teamOf(viewer),
+  });
+
   const observation: Observation = Object.freeze({
     hand,
     handCounts: Object.freeze(handCounts),
@@ -296,6 +306,7 @@ export function observeRound(
     lastPlaySeat,
     finishedOrder,
     level: round.level,
+    teamLevels,
     tribute: options.tribute ?? null,
   });
   return observation;
@@ -331,6 +342,8 @@ export function observeTributeChoice(
     lastPlaySeat: null,
     finishedOrder: Object.freeze([]),
     level,
+    // 进还贡阶段尚未组成新一局 GameRound：无双方级数信息，编码器退化为 level
+    teamLevels: null,
     tribute: null,
   });
   return observation;

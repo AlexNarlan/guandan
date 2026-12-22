@@ -15,7 +15,7 @@ import { CARDS_PER_PLAYER, dealCards } from '../Deck';
 import type { Rng, Seat as EngineSeat } from '../Deck';
 import type { Card } from '../types';
 import { GameRound, IllegalMoveError, determineFirstLead } from '../GameRound';
-import type { RoundResult } from '../GameRound';
+import type { RoundResult, TeamLevels } from '../GameRound';
 import { comboFromHand, legalActions, observeRound } from './adapter';
 import { ENGINE_SEAT_ORDER, relativeSeatOf } from './seats';
 import type { Agent, Combo, Level, PlayRecord, Seat } from './types';
@@ -121,6 +121,8 @@ export interface RoundSetup {
   readonly roundNumber?: number;
   readonly hands: Readonly<Record<EngineSeat, readonly Card[]>>;
   readonly firstLead: EngineSeat;
+  /** 双队独立级数（缺省时两队均按 level 初始化，与 GameRound 默认行为一致） */
+  readonly teamLevels?: TeamLevels;
 }
 
 function toIllegalActionError(error: unknown, seat: Seat): IllegalActionError {
@@ -152,6 +154,7 @@ export function playRound(
     roundNumber: setup.roundNumber ?? 1,
     hands: setup.hands,
     firstLead: setup.firstLead,
+    teamLevels: setup.teamLevels,
   });
 
   const playHistory: PlayRecord[] = [];
@@ -253,6 +256,8 @@ export interface DealtRoundOptions extends HarnessOptions {
   /** 发牌随机源（默认 Math.random） */
   readonly rng?: Rng;
   readonly roundNumber?: number;
+  /** 双队独立级数（缺省时两队均按 level 初始化） */
+  readonly teamLevels?: TeamLevels;
 }
 
 /**
@@ -274,7 +279,13 @@ export function playDealtRound(options: DealtRoundOptions): HarnessResult {
     }
   }
   return playRound(
-    { level: options.level, roundNumber, hands: deal.hands, firstLead },
+    {
+      level: options.level,
+      roundNumber,
+      hands: deal.hands,
+      firstLead,
+      teamLevels: options.teamLevels,
+    },
     options.agents,
     { base: options.base, maxActions: options.maxActions },
   );

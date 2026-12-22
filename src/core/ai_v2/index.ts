@@ -11,10 +11,12 @@ export type {
   Level,
   NormalRank,
   Observation,
+  ObservationTeamLevels,
   PlayRecord,
   Rank,
   Seat,
   Suit,
+  TeamId,
   TributeExchangeRecord,
   TributeObservation,
 } from './types';

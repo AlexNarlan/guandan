@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cards } from '../../__tests__/helpers';
 import { evaluate } from '../../CardEvaluator';
 import { dealCards, mulberry32 } from '../../Deck';
+import { GameRound } from '../../GameRound';
 import {
   comboFromHand,
   legalActions,
+  observeRound,
   observeTributeChoice,
   returnCardOptions,
   tributeCardOptions,
@@ -229,6 +231,48 @@ describe('DanZeroAgent 决策接口', () => {
       tributeOptions,
     );
     expect(agent.chooseTribute(tributeObs, tributeOptions).id).toBe(expectedTribute.id);
+  });
+
+  it('编码修正回归：打 A（南北打 A / 东西打 2）西领出 223344 → 北 PASS → 东不炸队友（Q(PASS) > Q(♥34567 同花顺)）', () => {
+    const west = cards('S2', 'C2', 'S3', 'C3', 'S4', 'C4', 'H9', 'H10');
+    const north = cards('S5', 'S6', 'C7', 'D8');
+    const east = cards('H3', 'H4', 'H5', 'H6', 'H7', 'S9');
+    const south = cards('D5', 'D6', 'C8', 'C9');
+    const round = new GameRound({
+      level: 'A',
+      roundNumber: 1,
+      hands: { north, south, east, west },
+      firstLead: 'west',
+      teamLevels: { northSouth: 'A', eastWest: '2' },
+    });
+    round.play('west', west.slice(0, 6)); // 西（东家队友）领出连对 223344
+    round.pass('north'); // 北 PASS，轮到东家
+
+    const observation = observeRound(round, 'east');
+    expect(observation.teamLevels).toEqual({
+      northSouth: 'A',
+      eastWest: '2',
+      selfTeam: 'eastWest',
+    });
+
+    const legal = legalActions(observation);
+    expect(legal.canPass).toBe(true);
+    expect(legal.combos).toHaveLength(1);
+    expect(legal.combos[0].type).toBe('straightFlush');
+    expect(legal.combos[0].cards.map((card) => card.id).sort()).toEqual(
+      east.slice(0, 5).map((card) => card.id).sort(),
+    );
+
+    const state = encodeState(observation);
+    const qValues = MODEL.predictBatchWithSharedState(state, [
+      encodeAction(legal.combos[0]),
+      encodeAction('pass'),
+    ]);
+    // 修正后：Q(PASS) 严格高于 Q(♥34567 同花顺)，东家不再炸队友
+    expect(qValues[1]).toBeGreaterThan(qValues[0]);
+
+    const agent = new DanZeroAgent({ model: MODEL });
+    expect(agent.chooseAction(observation, legal.combos, legal.canPass)).toBe('pass');
   });
 
   it('整局冒烟：4 个 DanZeroAgent 完整打完一局（决策全部合法、正常结算升级）', () => {

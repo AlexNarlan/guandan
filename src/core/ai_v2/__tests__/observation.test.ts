@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dealCards, mulberry32 } from '../../Deck';
 import type { Seat as EngineSeat } from '../../Deck';
 import { GameRound } from '../../GameRound';
-import { legalActions, observeRound } from '../adapter';
+import { legalActions, observeRound, observeTributeChoice } from '../adapter';
 import { HeuristicAgent } from '../decision';
 import { engineSeatOf, relativeSeatOf } from '../seats';
 import type { Card, Observation } from '../types';
@@ -16,6 +16,7 @@ const ALLOWED_KEYS = [
   'lastPlaySeat',
   'level',
   'playHistory',
+  'teamLevels',
   'tribute',
 ] as const;
 
@@ -234,5 +235,29 @@ describe('Observation 结构与信息边界', () => {
         ? null
         : relativeSeatOf(round.lastMoveBy, viewer),
     );
+  });
+
+  it('teamLevels 透传真实双队独立级数（南北 A / 东西 2），并按观察者所在队伍标记 selfTeam', () => {
+    const deal = dealCards('A', mulberry32(20261222));
+    const round = new GameRound({
+      level: 'A',
+      roundNumber: 2,
+      hands: deal.hands,
+      firstLead: deal.markedCardOwner,
+      teamLevels: { northSouth: 'A', eastWest: '2' },
+    });
+    advance(round, 3);
+
+    for (const viewer of ENGINE_SEATS) {
+      const observation = observeRound(round, viewer);
+      expect(observation.teamLevels).toEqual({
+        northSouth: 'A',
+        eastWest: '2',
+        selfTeam: viewer === 'north' || viewer === 'south' ? 'northSouth' : 'eastWest',
+      });
+      expect(Object.isFrozen(observation.teamLevels)).toBe(true);
+    }
+    // 进还贡选牌阶段尚未组成新一局：无双方级数信息 → null（编码器退化为 level）
+    expect(observeTributeChoice([], 'A').teamLevels).toBeNull();
   });
 });

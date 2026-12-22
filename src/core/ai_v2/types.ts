@@ -78,6 +78,21 @@ export interface TributeExchangeRecord {
   readonly card: Card;
 }
 
+/** 队伍标识：南北队（北 + 南） / 东西队（东 + 西） */
+export type TeamId = 'northSouth' | 'eastWest';
+
+/**
+ * 双队独立级数制下的真实双方级数（公开信息，牌桌左上角本就公开显示）。
+ * - northSouth / eastWest：两队各自当前所打的级数（来自 GameRound.teamLevels）；
+ * - selfTeam：观察者（0 号位）所在队伍，供编码器按观察者所在队伍自动推导
+ *   「己方级数 / 敌方级数」。
+ */
+export interface ObservationTeamLevels {
+  readonly northSouth: Level;
+  readonly eastWest: Level;
+  readonly selfTeam: TeamId;
+}
+
 /** 进还贡信息（本局开局前公开展示；无进贡 / 首局为 null） */
 export interface TributeObservation {
   readonly mode: 'single' | 'double';
@@ -97,6 +112,7 @@ export interface TributeObservation {
  * - lastPlay / lastPlaySeat：桌面最大牌及其出牌者（null 表示轮到自己领出）；
  * - finishedOrder：已完成名次（按名次先后）；
  * - level：当前级牌；
+ * - teamLevels：双队独立级数（南北队 / 东西队真实级数 + 观察者所在队伍；公开信息）；
  * - tribute：本人可见的进还贡信息。
  */
 export interface Observation {
@@ -107,6 +123,12 @@ export interface Observation {
   readonly lastPlaySeat: Seat | null;
   readonly finishedOrder: readonly Seat[];
   readonly level: Level;
+  /**
+   * 双队独立级数（公开信息）：由 adapter 从 GameRound.teamLevels 透传真实级数，
+   * 并附带观察者所在队伍 selfTeam，供 DanZero 编码器自动填入 [己方级数, 敌方级数]。
+   * 缺省 / null 时视为双方级数都与 level 相同（例如进还贡选牌阶段的简化观测）。
+   */
+  readonly teamLevels?: ObservationTeamLevels | null;
   readonly tribute: TributeObservation | null;
 }
 
