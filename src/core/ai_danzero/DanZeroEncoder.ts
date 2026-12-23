@@ -10,7 +10,7 @@
  *   66  other_unseen_cards     54  未见牌（两副牌每槽 2 张 − 我的当前手牌 − 全部已出牌）
  *   120 last_action            54  最近一次全场动作（无动作 → 全 -1；最近动作为 PASS → 全 0）
  *   174 last_teammate_action   54  队友最近一次动作（无 / 队友已出完 / 最近为 PASS → 全 -1）
- *   228 down_played_cards      54  下家已出牌累计（未行动 → 全 0；只 PASS → 全 -1）
+ *   228 down_played_cards      54  下家已出牌累计（未行动 → 全 0；恰好 1 次 PASS 且未出真牌 → 全 -1；2 次以上 PASS → 全 0）
  *   282 teammate_played_cards  54  对家已出牌累计（同上三种状态）
  *   336 up_played_cards        54  上家已出牌累计（同上三种状态）
  *   390 down_cards_left        28  下家剩余张数 one-hot（下标 0..27）
@@ -22,8 +22,12 @@
  *
  * 三家已出牌累计的三种状态（严格对齐原版 Python danzero_agent.py）：
  *   1. 该座位自本局开始从未轮到行动过        → 54 维全 0；
- *   2. 已行动过，但迄今为止只 PASS（从未打出真牌） → 54 维全 -1（哨兵，等价 card2array([-1])）；
+ *   2. 已行动过，且【恰好 PASS 过 1 次、从未打出真牌】 → 54 维全 -1（哨兵，等价 card2array([-1])）；
+ *      ※ 原版 card2array 的 ==[-1] 守卫只匹配【单个 -1】：PASS 2 次以上（从头到尾未出真牌）时
+ *        reduce 得 [-1,-1,...]，card2array 会跳过全部 -1 → 块仍为全 0。
  *   3. 已打出过至少一次真牌                  → 累加该座位全部非 PASS 出牌计数。
+ * （哨兵是否写 -1 由全局开关 useMinusOneForPassOnly 控制，默认 true；false 时回退旧口径全 0；
+ *   也可在 encodeState(obs, levelContext, options) 中按次覆盖。）
  *
  * 动作 54 维（encodeAction）：
  *   PASS → 全 0；出牌 → card2array(combo.cards)
@@ -111,6 +115,63 @@ const OFF_CURRENT_LEVEL = 500;
 export interface DanZeroLevelContext {
   readonly selfLevel?: Level;
   readonly opponentLevel?: Level;
+}
+
+/**
+ * 全局开关：三家已出牌累计块中「只 PASS 过（从未打出真牌）」的座位是否写全 -1 哨兵。
+ * - true（默认，当前口径）：已行动但只 PASS 过 → 54 维全 -1 哨兵；
+ * - false（旧口径）：只 PASS 过 → 54 维全 0（与「从未轮到行动」同形）。
+ * 可通过 setUseMinusOneForPassOnly() 全局切换，或在 encodeState 的 options 中按次覆盖。
+ */
+let useMinusOneForPassOnly = true;
+
+/** 切换全局「只 PASS 过」哨兵口径（true = 全 -1 哨兵；false = 旧口径全 0） */
+export function setUseMinusOneForPassOnly(value: boolean): void {
+  useMinusOneForPassOnly = value;
+}
+
+/** 读取当前全局「只 PASS 过」哨兵口径 */
+export function getUseMinusOneForPassOnly(): boolean {
+  return useMinusOneForPassOnly;
+}
+
+/** 单个座位「已出牌累计」块的诊断打点信息（playedCardsOf 内部统计产生） */
+export interface DanZeroPlayedBlockTrace {
+  /** 相对座位：1=下家 / 2=对家 / 3=上家 */
+  readonly seat: Seat;
+  /** 该座位在 playHistory 中的记录条数（含 PASS） */
+  readonly records: number;
+  /** 其中 PASS 次数 */
+  readonly passCount: number;
+  /** 其中真实出牌次数（非 PASS） */
+  readonly realPlays: number;
+  /** 累计打出的真实牌张数 */
+  readonly realCards: number;
+  /** 该座位是否已行动过（有任意记录） */
+  readonly acted: boolean;
+  /** 输出块是否为全 -1 哨兵 */
+  readonly sentinel: boolean;
+  /** 输出块是否为全 0（从未行动，或旧口径下只 PASS） */
+  readonly allZero: boolean;
+}
+
+/** encodeState 附加选项（缺省读全局开关、不打点，零额外开销） */
+export interface DanZeroEncodeOptions {
+  /** 按次覆盖「只 PASS 过」哨兵口径；缺省读取全局开关 */
+  readonly useMinusOneForPassOnly?: boolean;
+  /** 诊断打点：三家已出牌累计块计算完成后回调（按 下家/对家/上家 顺序） */
+  readonly onPlayedBlocks?: (blocks: readonly DanZeroPlayedBlockTrace[]) => void;
+}
+
+/** 诊断打点回调类型（全局） */
+export type PlayedBlocksTraceSink = (blocks: readonly DanZeroPlayedBlockTrace[]) => void;
+
+/** 全局诊断打点回调（缺省 null：不回调、零开销）；由 diagnoseSentinel 脚本启用 */
+let playedBlocksTraceSink: PlayedBlocksTraceSink | null = null;
+
+/** 设置全局诊断打点回调（每次 encodeState 计算完三家累计块后触发；传 null 关闭） */
+export function setPlayedBlocksTraceSink(sink: PlayedBlocksTraceSink | null): void {
+  playedBlocksTraceSink = sink;
 }
 
 /**
@@ -251,24 +312,59 @@ export const proc_universal = procUniversal;
 
 /**
  * 某一座位已出牌的 54 维累计（按相对座位：1=下家 / 2=对家 / 3=上家），
- * 严格区分原版 Python danzero_agent.py 的三种状态：
+ * 严格对齐原版 Python danzero_agent.py + danutil.card2array 的【PASS 次数相关】行为：
  * 1. 自本局开始从未轮到行动过（playHistory 无该座位记录）→ 全 0；
- * 2. 已行动过但迄今为止只 PASS 过（记录存在且全部 combo === null）→ 全 -1 哨兵；
+ * 2. 已行动过但只【恰好 1 条 PASS、从未出真牌】（records===1 && passCount===1）→
+ *    useSentinel 为 true 时全 -1 哨兵（等价 card2array([-1])）；为 false 时回退旧口径全 0；
+ *    NOTE：PASS 2 次以上且从未出真牌（records>=2 全为 PASS）→ 原版 reduce 得 [-1,-1,...]，
+ *    card2array 跳过所有 -1 → 块仍为全 0（不是全 -1）；
  * 3. 已打出过至少一次真牌 → 累加该座位全部非 PASS 出牌计数（忽略其中的 PASS 记录）。
+ *
+ * 同时产出诊断打点（records / passCount / realPlays / realCards / sentinel / allZero），
+ * 供 diagnoseSentinel 脚本统计真实对局中的触发比例与时机。
  */
-function playedCardsOf(playHistory: readonly PlayRecord[], seat: Seat): Float32Array {
+function playedCardsOf(
+  playHistory: readonly PlayRecord[],
+  seat: Seat,
+  useSentinel: boolean,
+): { readonly block: Float32Array; readonly trace: DanZeroPlayedBlockTrace } {
   const block = new Float32Array(DANZERO_CARD_SLOTS);
-  let acted = false;
-  let playedRealCards = false;
+  let records = 0;
+  let passCount = 0;
+  let realPlays = 0;
+  let realCards = 0;
   for (const record of playHistory) {
     if (record.seat !== seat) continue;
-    acted = true;
-    if (record.combo === null) continue;
-    playedRealCards = true;
+    records += 1;
+    if (record.combo === null) {
+      passCount += 1;
+      continue;
+    }
+    realPlays += 1;
+    realCards += record.combo.cards.length;
     for (const card of record.combo.cards) block[cardSlotOf(card)] += 1;
   }
-  if (acted && !playedRealCards) block.fill(-1);
-  return block;
+  const acted = records > 0;
+  // 忠实对齐原版：哨兵只在【该座恰好仅 1 条记录且为 PASS、从未出真牌】时成立。
+  // 原版 danutil.card2array 的 `list_cards == [-1]` 守卫仅匹配【单个 -1】；PASS 2 次以上
+  // （reduce 得 [-1,-1,...]）时全部 -1 会被跳过，块仍为全 0 —— 不是全 -1。
+  const sentinel =
+    useSentinel && records === 1 && passCount === 1 && realPlays === 0;
+  if (sentinel) block.fill(-1);
+  const allZero = !sentinel && realCards === 0;
+  return {
+    block,
+    trace: {
+      seat,
+      records,
+      passCount,
+      realPlays,
+      realCards,
+      acted,
+      sentinel,
+      allZero,
+    },
+  };
 }
 
 /**
@@ -319,6 +415,7 @@ function levelIndexOf(level: Level): number {
 export function encodeState(
   observation: Observation,
   levelContext: DanZeroLevelContext = {},
+  options: DanZeroEncodeOptions = {},
 ): Float32Array {
   const state = new Float32Array(DANZERO_STATE_DIM);
   const { hand, playHistory, handCounts } = observation;
@@ -367,9 +464,23 @@ export function encodeState(
   }
 
   // 6~8) 下家 / 对家 / 上家已出牌累计（54 × 3）
-  state.set(playedCardsOf(playHistory, 1), OFF_DOWN_PLAYED);
-  state.set(playedCardsOf(playHistory, 2), OFF_TEAMMATE_PLAYED);
-  state.set(playedCardsOf(playHistory, 3), OFF_UP_PLAYED);
+  //      「只 PASS 过」口径：按次 options.useMinusOneForPassOnly 优先，否则读取全局开关
+  const useSentinel = options.useMinusOneForPassOnly ?? useMinusOneForPassOnly;
+  const downPlayed = playedCardsOf(playHistory, 1, useSentinel);
+  const teammatePlayed = playedCardsOf(playHistory, 2, useSentinel);
+  const upPlayed = playedCardsOf(playHistory, 3, useSentinel);
+  state.set(downPlayed.block, OFF_DOWN_PLAYED);
+  state.set(teammatePlayed.block, OFF_TEAMMATE_PLAYED);
+  state.set(upPlayed.block, OFF_UP_PLAYED);
+  if (options.onPlayedBlocks || playedBlocksTraceSink) {
+    const traces: readonly DanZeroPlayedBlockTrace[] = [
+      downPlayed.trace,
+      teammatePlayed.trace,
+      upPlayed.trace,
+    ];
+    options.onPlayedBlocks?.(traces);
+    playedBlocksTraceSink?.(traces);
+  }
 
   // 9~11) 三家剩余张数 one-hot（28 × 3）
   writeCountOneHot(state, OFF_DOWN_LEFT, handCounts[1]);

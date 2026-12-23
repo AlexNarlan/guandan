@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { cards } from '../../__tests__/helpers';
 import { evaluate } from '../../CardEvaluator';
 import { GameRound } from '../../GameRound';
@@ -18,9 +18,13 @@ import {
   cardSlotOf,
   encodeAction,
   encodeState,
+  getUseMinusOneForPassOnly,
   proc_universal,
   procUniversal,
+  setPlayedBlocksTraceSink,
+  setUseMinusOneForPassOnly,
 } from '../DanZeroEncoder';
+import type { DanZeroPlayedBlockTrace } from '../DanZeroEncoder';
 import { DANZERO_ACTION_DIM, DANZERO_STATE_DIM } from '../DanZeroModel';
 import goldenRaw from '../danzero_golden_samples.json?raw';
 import metaRaw from '../danzero_weights_meta.json?raw';
@@ -263,7 +267,7 @@ describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
     // last_teammate_action：对家最近出牌 H6 → 槽位 16
     expect(state[174 + 16]).toBe(1);
     expect(sumBlock(state, 174, 54)).toBe(1);
-    // 下家已出牌 S3 × 2（槽位 5）；对家 H6（槽位 16）；上家只 PASS 过未出真牌 → 全 -1 哨兵
+    // 下家已出牌 S3 × 2（槽位 5）；对家 H6（槽位 16）；上家恰好 PASS 1 次（未出真牌）→ 全 -1 哨兵
     expect(state[228 + 5]).toBe(2);
     expect(sumBlock(state, 228, 54)).toBe(2);
     expect(state[282 + 16]).toBe(1);
@@ -324,7 +328,7 @@ describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
       playRecord(1, null, 27),
       playRecord(1, comboOf(['S3', 'C3'], '7'), 25),
       playRecord(1, null, 25),
-      // 对家（2）：只 PASS 过、从未出真牌 → 全 -1 哨兵
+      // 对家（2）：恰好 PASS 1 次、从未出真牌 → 全 -1 哨兵
       playRecord(2, null, 27),
       // 上家（3）：从未轮到行动（无记录）→ 全 0
     ];
@@ -363,7 +367,7 @@ describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
 
     const state = encodeState(observation);
     // 观察者 = 东家：0=东、1=南（下家）、2=西（对家）、3=北（上家）
-    // 北家只 PASS 过、从未打出真牌 → 上家累计块全 -1（不再错填为全 0）
+    // 北家恰好 PASS 1 次、从未打出真牌 → 上家累计块全 -1（不再错填为全 0）
     expect(blockOf(state, 336, 54).every((value) => value === -1)).toBe(true);
     expect(sumBlock(state, 336, 54)).toBe(-54);
     // 南家从未轮到行动 → 下家累计块全 0
@@ -441,6 +445,210 @@ describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
     expect(action[21]).toBe(1);
   });
 
+});
+
+describe('DanZeroEncoder 「恰好 1 次 PASS → -1」次数相关哨兵与诊断打点', () => {
+  afterEach(() => {
+    setUseMinusOneForPassOnly(true);
+    setPlayedBlocksTraceSink(null);
+  });
+
+  it('默认全局开关为 true（恰好 1 次 PASS → 全 -1）；切换为 false 后回退旧口径全 0（从未行动仍为全 0）', () => {
+    const hand = cards('S9');
+    const history: PlayRecord[] = [
+      playRecord(1, null, 27), // 下家恰好 PASS 1 次（从未出真牌）
+      playRecord(2, comboOf(['S3'], '7'), 26), // 对家已出真牌
+      // 上家从未轮到行动
+    ];
+    const obs = observationOf({ hand, level: '7', playHistory: history });
+
+    expect(getUseMinusOneForPassOnly()).toBe(true);
+    const sentinelState = encodeState(obs);
+    expect(blockOf(sentinelState, 228, 54).every((value) => value === -1)).toBe(true);
+    expect(sumBlock(sentinelState, 282, 54)).toBe(1);
+    expect(sumBlock(sentinelState, 336, 54)).toBe(0);
+
+    setUseMinusOneForPassOnly(false);
+    expect(getUseMinusOneForPassOnly()).toBe(false);
+    const legacyState = encodeState(obs);
+    expect(sumBlock(legacyState, 228, 54)).toBe(0);
+    expect(sumBlock(legacyState, 282, 54)).toBe(1);
+    expect(sumBlock(legacyState, 336, 54)).toBe(0);
+  });
+
+  it('encodeState options 可按次覆盖全局开关（不改全局值），并上报三家累计块诊断打点', () => {
+    const hand = cards('S9');
+    const history: PlayRecord[] = [
+      playRecord(1, null, 27),
+      playRecord(1, null, 27),
+      playRecord(2, null, 27),
+    ];
+    const obs = observationOf({ hand, level: '7', playHistory: history });
+
+    let trace: readonly DanZeroPlayedBlockTrace[] = [];
+    const legacy = encodeState(obs, {}, {
+      useMinusOneForPassOnly: false,
+      onPlayedBlocks: (blocks) => {
+        trace = blocks;
+      },
+    });
+    expect(sumBlock(legacy, 228, 54)).toBe(0);
+    expect(sumBlock(legacy, 282, 54)).toBe(0);
+    expect(sumBlock(legacy, 336, 54)).toBe(0);
+    expect(trace.map((item) => item.seat)).toEqual([1, 2, 3]);
+    expect(trace[0]).toMatchObject({
+      records: 2,
+      passCount: 2,
+      realPlays: 0,
+      realCards: 0,
+      acted: true,
+      sentinel: false,
+      allZero: true,
+    });
+    expect(trace[1]).toMatchObject({
+      records: 1,
+      passCount: 1,
+      acted: true,
+      sentinel: false,
+      allZero: true,
+    });
+    expect(trace[2]).toMatchObject({
+      records: 0,
+      passCount: 0,
+      acted: false,
+      sentinel: false,
+      allZero: true,
+    });
+    expect(getUseMinusOneForPassOnly()).toBe(true); // 全局值不受按次覆盖影响
+
+    const withSentinel = encodeState(obs, {}, {
+      onPlayedBlocks: (blocks) => {
+        trace = blocks;
+      },
+    });
+    // 下家：PASS 2 次且从未出真牌 → 原版 reduce 得 [-1,-1] ≠ [-1]，card2array 跳过全部 -1 → 全 0
+    expect(sumBlock(withSentinel, 228, 54)).toBe(0);
+    expect(blockOf(withSentinel, 228, 54).every((value) => value === 0)).toBe(true);
+    // 对家：恰好 1 次 PASS 且从未出真牌 → 原版 reduce 得 [-1] → 全 -1 哨兵
+    expect(blockOf(withSentinel, 282, 54).every((value) => value === -1)).toBe(true);
+    expect(sumBlock(withSentinel, 282, 54)).toBe(-54);
+    // 上家：从未轮到行动 → 全 0
+    expect(sumBlock(withSentinel, 336, 54)).toBe(0);
+    expect(trace[0]).toMatchObject({
+      records: 2,
+      passCount: 2,
+      realPlays: 0,
+      sentinel: false,
+      allZero: true,
+    });
+    expect(trace[1]).toMatchObject({
+      records: 1,
+      passCount: 1,
+      realPlays: 0,
+      sentinel: true,
+      allZero: false,
+    });
+    expect(trace[2]).toMatchObject({ records: 0, sentinel: false, allZero: true });
+  });
+
+  it('PASS 2 次以上且从未出真牌 → 累计块全 0（非全 -1，对齐 card2array 的 ==[-1] 单元素守卫）', () => {
+    const hand = cards('S9');
+    const history: PlayRecord[] = [
+      playRecord(1, null, 27),
+      playRecord(1, null, 27), // 下家：PASS × 2，从未出真牌
+      playRecord(2, null, 27),
+      playRecord(2, null, 27),
+      playRecord(2, null, 27), // 对家：PASS × 3，从未出真牌
+      // 上家：从未轮到行动
+    ];
+    const obs = observationOf({ hand, level: '7', playHistory: history });
+    let trace: readonly DanZeroPlayedBlockTrace[] = [];
+    const state = encodeState(obs, {}, {
+      onPlayedBlocks: (blocks) => {
+        trace = blocks;
+      },
+    });
+
+    expect(blockOf(state, 228, 54).every((value) => value === 0)).toBe(true);
+    expect(blockOf(state, 282, 54).every((value) => value === 0)).toBe(true);
+    expect(blockOf(state, 336, 54).every((value) => value === 0)).toBe(true);
+    expect(trace[0]).toMatchObject({
+      records: 2,
+      passCount: 2,
+      realPlays: 0,
+      realCards: 0,
+      sentinel: false,
+      allZero: true,
+    });
+    expect(trace[1]).toMatchObject({
+      records: 3,
+      passCount: 3,
+      realPlays: 0,
+      realCards: 0,
+      sentinel: false,
+      allZero: true,
+    });
+    expect(trace[2]).toMatchObject({ records: 0, sentinel: false, allZero: true });
+  });
+
+  it('恰好 1 次 PASS 且从未出真牌 → 全 -1 哨兵；PASS 后再出真牌只计真牌', () => {
+    const hand = cards('S9');
+    const history: PlayRecord[] = [
+      playRecord(1, null, 27), // 下家：恰好 1 次 PASS，从未出真牌 → 全 -1
+      playRecord(2, null, 27), // 对家：先 PASS 后出真牌 → 只计真牌（忽略 PASS）
+      playRecord(2, comboOf(['S3'], '7'), 26),
+      // 上家：从未轮到行动 → 全 0
+    ];
+    const obs = observationOf({ hand, level: '7', playHistory: history });
+    let trace: readonly DanZeroPlayedBlockTrace[] = [];
+    const state = encodeState(obs, {}, {
+      onPlayedBlocks: (blocks) => {
+        trace = blocks;
+      },
+    });
+
+    expect(blockOf(state, 228, 54).every((value) => value === -1)).toBe(true);
+    expect(sumBlock(state, 228, 54)).toBe(-54);
+    expect(trace[0]).toMatchObject({
+      records: 1,
+      passCount: 1,
+      realPlays: 0,
+      sentinel: true,
+      allZero: false,
+    });
+
+    expect(state[282 + 5]).toBe(1); // S3（槽位 1*4+1）
+    expect(sumBlock(state, 282, 54)).toBe(1);
+    expect(trace[1]).toMatchObject({
+      records: 2,
+      passCount: 1,
+      realPlays: 1,
+      realCards: 1,
+      sentinel: false,
+      allZero: false,
+    });
+
+    expect(blockOf(state, 336, 54).every((value) => value === 0)).toBe(true);
+    expect(trace[2]).toMatchObject({ records: 0, sentinel: false, allZero: true });
+  });
+
+  it('setPlayedBlocksTraceSink：全局打点回调在每次 encodeState 时触发，传 null 关闭', () => {
+    const obs = observationOf({
+      hand: cards('S9'),
+      level: '7',
+      playHistory: [playRecord(1, null, 27)],
+    });
+    const calls: Array<readonly DanZeroPlayedBlockTrace[]> = [];
+    setPlayedBlocksTraceSink((blocks) => calls.push(blocks));
+    encodeState(obs);
+    encodeState(obs);
+    expect(calls).toHaveLength(2);
+    expect(calls[0][0].sentinel).toBe(true);
+
+    setPlayedBlocksTraceSink(null);
+    encodeState(obs);
+    expect(calls).toHaveLength(2);
+  });
 });
 
 

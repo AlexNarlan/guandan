@@ -26,10 +26,19 @@ export {
   cardSlotOf,
   encodeAction,
   encodeState,
+  getUseMinusOneForPassOnly,
   procUniversal,
   proc_universal,
+  setPlayedBlocksTraceSink,
+  setUseMinusOneForPassOnly,
 } from './DanZeroEncoder';
-export type { DanZeroFeatureBlock, DanZeroLevelContext } from './DanZeroEncoder';
+export type {
+  DanZeroEncodeOptions,
+  DanZeroFeatureBlock,
+  DanZeroLevelContext,
+  DanZeroPlayedBlockTrace,
+  PlayedBlocksTraceSink,
+} from './DanZeroEncoder';
 
 export { DEFAULT_DANZERO_MODEL_URL, DanZeroAgent } from './DanZeroAgent';
 export type { DanZeroAgentOptions } from './DanZeroAgent';

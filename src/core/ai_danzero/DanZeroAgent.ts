@@ -41,6 +41,11 @@ export interface DanZeroAgentOptions {
    * 仅在特殊场景需要强制指定时才传入。
    */
   readonly levelContext?: (observation: Observation) => DanZeroLevelContext;
+  /**
+   * 「只 PASS 过」哨兵口径（可选）：true → 全 -1 哨兵；false → 旧口径全 0。
+   * 缺省时读取 DanZeroEncoder 的全局开关（默认 true）。
+   */
+  readonly useMinusOneForPassOnly?: boolean;
 }
 
 export class DanZeroAgent implements Agent {
@@ -49,11 +54,13 @@ export class DanZeroAgent implements Agent {
   private modelPromise: Promise<DanZeroModel> | null = null;
   private readonly fallback: HeuristicAgent;
   private readonly levelContext: ((observation: Observation) => DanZeroLevelContext) | undefined;
+  private readonly useMinusOneForPassOnly: boolean | undefined;
 
   constructor(options: DanZeroAgentOptions = {}) {
     this.name = options.name ?? 'DanZeroAgent';
     this.model = options.model ?? null;
     this.levelContext = options.levelContext;
+    this.useMinusOneForPassOnly = options.useMinusOneForPassOnly;
     // 进还贡与回退共用同一个启发式 Agent（困难档 config 时含团队配合与智能选贡 / 还贡）
     this.fallback = new HeuristicAgent({
       config: options.config ?? DEFAULT_AI_CONFIG,
@@ -107,7 +114,13 @@ export class DanZeroAgent implements Agent {
       return this.fallback.chooseAction(observation, legal, canPass);
     }
 
-    const state = encodeState(observation, this.levelContext?.(observation));
+    const state = encodeState(
+      observation,
+      this.levelContext?.(observation),
+      this.useMinusOneForPassOnly === undefined
+        ? undefined
+        : { useMinusOneForPassOnly: this.useMinusOneForPassOnly },
+    );
     const candidates: AgentAction[] = [...legal];
     if (canPass) candidates.push('pass');
     const actions = candidates.map((candidate) => encodeAction(candidate));
