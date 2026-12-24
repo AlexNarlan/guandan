@@ -22,7 +22,8 @@
  * - MASTER_SEARCH_TIER / MASTER_SEARCH_TRIGGER：新大师档位与触发模式（默认 balanced / tactical）
  * - MASTER_DUEL_OLD_VS_OLD：1 = 改为「旧大师（哨兵）vs 旧大师（全 0）」的口径影响评估（D1 前置），
  *   两侧都是纯 argmax（无搜索），南/北=哨兵、东/西=全 0
- * - MASTER_SEARCH_BUDGET_MS / MASTER_SEARCH_NODE_BUDGET / MASTER_SEARCH_SAMPLES / MASTER_SEARCH_DEPTH：可选参数覆盖
+ * - MASTER_SEARCH_BUDGET_MS / MASTER_SEARCH_NODE_BUDGET / MASTER_SEARCH_SAMPLES / MASTER_SEARCH_DEPTH /
+ *   MASTER_SEARCH_TERMINAL_WEIGHT：可选参数覆盖
  *   （提示：budgetMs 按墙钟截断 → 结果有轻微运行间抖动；若要确定性复现，可把 MASTER_SEARCH_BUDGET_MS 设很大、
  *    用 MASTER_SEARCH_NODE_BUDGET 作固定节点预算，例如 BUDGET_MS=1000000000 NODE_BUDGET=12）
  *
@@ -86,10 +87,14 @@ const budgetOverride = envNumber('MASTER_SEARCH_BUDGET_MS');
 const nodeBudgetOverride = envNumber('MASTER_SEARCH_NODE_BUDGET');
 const samplesOverride = envNumber('MASTER_SEARCH_SAMPLES');
 const depthOverride = envNumber('MASTER_SEARCH_DEPTH');
+const terminalWeightOverride = envNumber('MASTER_SEARCH_TERMINAL_WEIGHT');
 if (budgetOverride !== undefined) PARAM_OVERRIDES.budgetMs = budgetOverride;
 if (nodeBudgetOverride !== undefined) PARAM_OVERRIDES.nodeBudget = nodeBudgetOverride;
 if (samplesOverride !== undefined) PARAM_OVERRIDES.samples = samplesOverride;
 if (depthOverride !== undefined) PARAM_OVERRIDES.depth = depthOverride;
+if (terminalWeightOverride !== undefined) {
+  PARAM_OVERRIDES.terminalUpgradeWeight = terminalWeightOverride;
+}
 const HAS_PARAM_OVERRIDES = Object.keys(PARAM_OVERRIDES).length > 0;
 const NEW_MASTER_PARAMS: DanZeroSearchParameters | undefined = HAS_PARAM_OVERRIDES
   ? { ...searchParametersForTier(NEW_MASTER_TIER), ...PARAM_OVERRIDES }
