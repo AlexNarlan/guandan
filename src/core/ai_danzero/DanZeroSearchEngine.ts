@@ -282,6 +282,11 @@ export interface DanZeroSearchOptions {
    * 即「旧大师 + H 规则」的等价臂。默认 false。
    */
   readonly forceQuick?: boolean;
+  /**
+   * 仅基准/诊断用（E5）：直接指定采样世界（提供且非空时跳过 belief.sampleHiddenHands；
+   * 例如 oracle 用真实三家暗牌的单世界，或固定世界列表做确定性对比）。默认 undefined = 正常采样。
+   */
+  readonly worlds?: readonly HiddenHands[];
 }
 
 /** 把搜索选项里的编码口径转成 encodeState 的第 3 个参数（缺省 undefined = 跟随全局开关） */
@@ -1075,11 +1080,15 @@ function runFullSearch(
   readonly timing: SearchTimingParts;
   readonly stats: DanZeroSearchStats;
 } {
-  const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));
-  const sampleTarget = Math.max(1, Math.floor(params.samples));
   const worlds: HiddenHands[] = [];
-  for (let s = 0; s < sampleTarget; s += 1) {
-    worlds.push(belief.sampleHiddenHands(rng));
+  if (options.worlds && options.worlds.length > 0) {
+    for (const world of options.worlds) worlds.push(world);
+  } else {
+    const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));
+    const sampleTarget = Math.max(1, Math.floor(params.samples));
+    for (let s = 0; s < sampleTarget; s += 1) {
+      worlds.push(belief.sampleHiddenHands(rng));
+    }
   }
   if (worlds.length === 0) {
     const fallback = legalFirst(observation);
@@ -1348,10 +1357,14 @@ export async function decideSearchWithPool(
     options.forceQuick === true,
   );
   if (pre !== null) return Promise.resolve(pre);
-  const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));
-  const sampleTarget = Math.max(1, Math.floor(params.samples));
   const worlds: HiddenHands[] = [];
-  for (let s = 0; s < sampleTarget; s += 1) worlds.push(belief.sampleHiddenHands(rng));
+  if (options.worlds && options.worlds.length > 0) {
+    for (const world of options.worlds) worlds.push(world);
+  } else {
+    const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));
+    const sampleTarget = Math.max(1, Math.floor(params.samples));
+    for (let s = 0; s < sampleTarget; s += 1) worlds.push(belief.sampleHiddenHands(rng));
+  }
   if (worlds.length === 0) {
     const fallback = legalFirst(observation);
     return assembleFull(
