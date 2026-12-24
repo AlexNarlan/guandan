@@ -1,0 +1,126 @@
+/**
+ * DanZeroSearchAgent：把「合体搜索引擎」（DanZero 神经网络 + 树搜索）接入 ai_v2 的 Agent 接口。
+ *
+ * 与 DanZeroAgent（纯单步 Q 网络，约 10ms 直觉）的分工：
+ * - DanZeroAgent：一次批量前向取 Q 值 argmax，快但没有任何前瞻与队友协同；
+ * - 本 Agent：每步先维护增量 Belief（只读 Observation），再走 DanZeroSearchEngine.decideSearch：
+ *   H0/H1 短路 → 战术触发判定 → 10ms 单步直觉 或 跑满搜索树（PIMC 采样世界 + Team-aware minimax，
+ *   叶子用 DanZero 神经估值，终局用放大的真实升级分）。
+ *
+ * 进贡 / 还贡复用 ai_v2 启发式（与 DanZeroAgent 完全一致），保证与纯 DanZero 对照时只有出牌决策不同。
+ * 预算由引擎档位参数钳制（speed 12ms / balanced 28ms / deep 46ms），同步调用永不阻塞对局驱动。
+ *
+ * 说明：Belief.update 为增量语义，同一 Agent 实例只应服务同一局、同一座位；
+ * 跨局复用请调用 reset() 或在每局新建实例（harness 的常规用法就是每局新建）。
+ */
+
+import { DEFAULT_AI_CONFIG } from '../ai_v2/config';
+import type { AIConfig } from '../ai_v2/config';
+import { Belief } from '../ai_v2/belief';
+import { HeuristicAgent } from '../ai_v2/decision';
+import type { Agent, AgentAction, Card, Combo, Observation } from '../ai_v2/types';
+import { DanZeroModel } from './DanZeroModel';
+import { decideSearch } from './DanZeroSearchEngine';
+import type {
+  DanZeroDepthTier,
+  DanZeroSearchOptions,
+  DanZeroSearchParameters,
+  DanZeroSearchResult,
+  DanZeroTriggerMode,
+} from './DanZeroSearchEngine';
+
+export interface DanZeroSearchAgentOptions {
+  /** 已加载的 DanZero 模型（训练权重） */
+  readonly model: DanZeroModel;
+  readonly name?: string;
+  /** 进还贡与回退所用 ai_v2 配置（缺省 DEFAULT_AI_CONFIG） */
+  readonly config?: AIConfig;
+  /** 深度档位（缺省 balanced，与测速面板默认一致） */
+  readonly tier?: DanZeroDepthTier;
+  /** 触发模式（缺省 tactical 战术触发） */
+  readonly triggerMode?: DanZeroTriggerMode;
+  /** 显式覆盖搜索参数（缺省按档位取默认） */
+  readonly params?: DanZeroSearchParameters;
+  /** 时钟注入（测试 / 基准可注入确定性时钟） */
+  readonly now?: () => number;
+  /**
+   * 编码口径（按次覆盖 DanZeroEncoder 全局开关）：
+   * true = 哨兵口径（恰好 1 次 PASS → 全 -1）；false = 满血口径（只 PASS 过 → 全 0）；
+   * 缺省 undefined = 跟随全局开关（当前默认 false）。
+   */
+  readonly useMinusOneForPassOnly?: boolean;
+}
+
+export class DanZeroSearchAgent implements Agent {
+  readonly name: string;
+  private readonly model: DanZeroModel;
+  private readonly config: AIConfig;
+  private readonly fallback: HeuristicAgent;
+  private readonly tier: DanZeroDepthTier;
+  private readonly triggerMode: DanZeroTriggerMode;
+  private readonly params: DanZeroSearchParameters | undefined;
+  private readonly now: (() => number) | undefined;
+  private readonly useMinusOneForPassOnly: boolean | undefined;
+  private belief: Belief;
+  private lastResult: DanZeroSearchResult | null = null;
+
+  constructor(options: DanZeroSearchAgentOptions) {
+    this.name = options.name ?? 'DanZeroSearchAgent';
+    this.model = options.model;
+    this.config = options.config ?? DEFAULT_AI_CONFIG;
+    this.tier = options.tier ?? 'balanced';
+    this.triggerMode = options.triggerMode ?? 'tactical';
+    this.params = options.params;
+    this.now = options.now;
+    this.useMinusOneForPassOnly = options.useMinusOneForPassOnly;
+    this.fallback = new HeuristicAgent({
+      config: this.config,
+      name: `${this.name}-tribute`,
+    });
+    this.belief = new Belief(this.config);
+  }
+
+  /** 最近一次 chooseAction 的引擎结果（模式 / 耗时 / 统计；未决策过为 null），供测速面板与基准脚本读取 */
+  get lastDecision(): DanZeroSearchResult | null {
+    return this.lastResult;
+  }
+
+  /** 清空记牌状态（跨局复用同一实例时调用；新局首手前） */
+  reset(): void {
+    this.belief = new Belief(this.config);
+  }
+
+  chooseAction(observation: Observation, legal: readonly Combo[], canPass: boolean): AgentAction {
+    if (legal.length === 0) {
+      if (canPass) return 'pass';
+      throw new Error('DanZeroSearchAgent: legal 为空且不允许 pass，无法行动');
+    }
+    // Belief 只吃公开信息 + 自己的手牌（Observation），增量更新出牌 / PASS / 进还贡
+    this.belief.update(observation);
+    const options: DanZeroSearchOptions = {
+      params: this.params,
+      now: this.now,
+      useMinusOneForPassOnly: this.useMinusOneForPassOnly,
+    };
+    const result = decideSearch(
+      observation,
+      this.belief,
+      this.model,
+      this.tier,
+      this.triggerMode,
+      options,
+    );
+    this.lastResult = result;
+    return result.action;
+  }
+
+  /** 进贡：复用 ai_v2 智能选贡（与 DanZeroAgent 一致） */
+  chooseTribute(observation: Observation, options: readonly Card[]): Card {
+    return this.fallback.chooseTribute(observation, options);
+  }
+
+  /** 还贡：复用 ai_v2 智能还贡（与 DanZeroAgent 一致） */
+  chooseReturn(observation: Observation, options: readonly Card[]): Card {
+    return this.fallback.chooseReturn(observation, options);
+  }
+}

@@ -3071,3 +3071,100 @@
     font-size: 9.5px;
   }
 }
+
+/* ============ ⏱ 测速与性能体检面板（设置菜单内）============ */
+.settings-divider {
+  height: 1px;
+  margin: 10px 0;
+  background: rgba(255, 255, 255, 0.08);
+}
+.settings-benchmark {
+  margin: 6px 0 12px;
+}
+.benchmark-panel {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.benchmark-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.benchmark-panel__head > span {
+  font-size: 12px;
+  font-weight: 600;
+}
+.benchmark-panel__run {
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.benchmark-panel__run:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.benchmark-panel__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.benchmark-panel__field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.benchmark-panel__label {
+  color: rgba(255, 255, 255, 0.7);
+}
+.benchmark-panel__error {
+  color: #ff9f9f;
+}
+.benchmark-panel__result {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(0, 0, 0, 0.18);
+  border-radius: 8px;
+  padding: 8px;
+}
+.benchmark-panel__timing,
+.benchmark-panel__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11px;
+}
+.benchmark-panel__cell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.benchmark-panel__cell b {
+  color: #7fd6a8;
+  font-size: 12px;
+}
+.benchmark-panel__stats .benchmark-panel__cell b {
+  color: #81b2ff;
+}
+.benchmark-panel__choice {
+  font-size: 11px;
+}
+.benchmark-panel__choice strong {
+  color: #ffd479;
+}
+.benchmark-panel__reason {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.55);
+  word-break: break-all;
+  white-space: normal;
+}

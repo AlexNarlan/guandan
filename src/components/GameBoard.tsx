@@ -54,6 +54,8 @@ export interface GameBoardProps {
   onDifficultyChange: (difficulty: AiTier) => void;
   /** 难度档补充说明（例如大师档 DanZero 权重加载状态）；null 时不展示 */
   difficultyNote?: string | null;
+  /** 测速与性能体检面板入口（可折叠收纳在设置菜单内的独立测速节点；不改变 AI 决策） */
+  benchmark?: ReactNode;
   /** 可切换的推荐理牌方案数量（1 ~ 5） */
   planCount: number;
   onPlanCountChange: (count: number) => void;
@@ -330,6 +332,7 @@ export function GameBoard({
   difficulty,
   onDifficultyChange,
   difficultyNote,
+  benchmark,
   planCount,
   onPlanCountChange,
   smartSelect,
@@ -467,6 +470,10 @@ export function GameBoard({
               {monitorMode ? '✓ 开启' : '✕ 关闭'}
             </button>
           </div>
+          {benchmark ? (
+            <div className="settings-divider" aria-hidden="true" />
+          ) : null}
+          {benchmark ? <div className="settings-benchmark">{benchmark}</div> : null}
           <button
             type="button"
             className="settings-export"

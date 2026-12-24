@@ -42,3 +42,6 @@ export type {
 
 export { DEFAULT_DANZERO_MODEL_URL, DanZeroAgent } from './DanZeroAgent';
 export type { DanZeroAgentOptions } from './DanZeroAgent';
+
+export { DanZeroSearchAgent } from './DanZeroSearchAgent';
+export type { DanZeroSearchAgentOptions } from './DanZeroSearchAgent';

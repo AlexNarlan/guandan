@@ -1,0 +1,1151 @@
+/**
+ * DanZeroSearchEngine：DanZero 神经网络引导的树搜索完全体
+ *
+ * 组合 DanZeroModel / DanZeroEncoder / belief / simulator：
+ * - 常识底线：H0（唯一合法动作直出）、H1（一手走完必出完）优先短路；H6（不炸队友）、
+ *   H7（领出禁炸，收尾除外）作为团队安全底线作用于单步直觉与根候选（与 ai_v2 H6/H7 同源）；
+ * - 节点动作剪枝：每层用 DanZeroModel.predictBatchWithSharedState 对全部合法动作打分，
+ *   只取 Q 值最高的前 M 个优质分支推演（Top-M，取代手工启发式排序）；
+ * - 神经叶子估值：推演至深度限制时彻底废除手工 HandScore，把叶子局面编码喂给 DanZero
+ *   求出 V(残局) = max_a Q(残局, a)，以「双方队伍残局 Q 值差」为叶子分（我队动作者取 +Q，
+ *   敌方动作者取 −Q，零和折算）；终局节点以大幅放大的团队真实升级分主导。
+ * - 三级深度/广度配置：极速 K=12/深 D=2/Top3；平衡 K=24/D=3/Top3；深算 K=36/D=4/Top3 + 残局自动加深至终局。
+ * - 两种触发模式：战术触发（默认，仅关键回合）/ 每步必搜（强制跑满并记录耗时）。
+ * - 每个世界 PIMC 采样（belief.sampleHiddenHands）多世界汇总取平均；跨核并行由 WorkerPool
+ *   承担（本引擎负责单线程一致的树推演，可被主线程或 Worker 直接调用）。
+ *
+ * 设计约束与 ai_v2/search 一致：只依赖 Observation / Belief / GameSimulator，
+ * 绝不访问对局驱动里的真实状态；合法动作来自引擎 legalCombos，转移交给 GameRound。
+ */
+
+import { mulberry32 } from '../Deck';
+import type { Rng } from '../Deck';
+import { isBombClass, legalCombos } from '../ai_v2/adapter';
+import { isOpponentSeat } from '../ai_v2/seats';
+import { GameSimulator } from '../ai_v2/simulator';
+import type { Belief, HiddenHands } from '../ai_v2/belief';
+import type {
+  AgentAction,
+  Combo,
+  Observation,
+  PlayRecord,
+  Seat,
+  TeamId,
+} from '../ai_v2/types';
+import { DanZeroModel } from './DanZeroModel';
+import { encodeAction, encodeState } from './DanZeroEncoder';
+import type { DanZeroEncodeOptions } from './DanZeroEncoder';
+import type { WorkerPool } from '../../workers/WorkerPool';
+
+// ---------------------------------------------------------------------------
+// 深度 / 广度档位
+// ---------------------------------------------------------------------------
+
+/** 深度档位：极速 / 平衡 / 深算 */
+export type DanZeroDepthTier = 'speed' | 'balanced' | 'deep';
+
+/** 触发模式：战术触发（默认） / 每步必搜 */
+export type DanZeroTriggerMode = 'tactical' | 'always';
+
+/** 面板可选的深度档位（稳定顺序） */
+export const DANZERO_DEPTH_TIERS: readonly DanZeroDepthTier[] = Object.freeze([
+  'speed',
+  'balanced',
+  'deep',
+]);
+
+/** 面板可选的触发模式（稳定顺序） */
+export const DANZERO_TRIGGER_MODES: readonly DanZeroTriggerMode[] = Object.freeze([
+  'tactical',
+  'always',
+]);
+
+/** 档位中文标签 */
+export const DANZERO_DEPTH_TIER_LABELS: Readonly<Record<DanZeroDepthTier, string>> =
+  Object.freeze({ speed: '极速', balanced: '平衡', deep: '深算' });
+
+export const DANZERO_TRIGGER_MODE_LABELS: Readonly<Record<DanZeroTriggerMode, string>> =
+  Object.freeze({ tactical: '战术触发', always: '每步必搜' });
+
+/** 解析后的数值参数（由档位派生）。 */
+export interface DanZeroSearchParameters {
+  /** PIMC 采样世界数 K */
+  readonly samples: number;
+  /** 基准搜索深度 D（残局加深时被 MAX_SAFE_INTEGER 覆盖） */
+  readonly depth: number;
+  /** 每节点保留的 NN Top-M 分支 */
+  readonly topM: number;
+  /** 进入残局是否自动加深推演至终局（深算档） */
+  readonly endgame: boolean;
+  readonly endgameTotalCards: number;
+  readonly endgameMinSeatCards: number;
+  readonly endgameFatalThreshold: number;
+  /** 节点上限（防止残局加深无限展开） */
+  readonly nodeBudget: number;
+  /** 墙钟预算（毫秒），保证页面永不假死 */
+  readonly budgetMs: number;
+  readonly baseSeed: number;
+  readonly terminalUpgradeWeight: number;
+  readonly tacticalQCloseMargin: number;
+}
+
+/** 极速 / 平衡 / 深算 三档默认数值 */
+export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchParameters {
+  switch (tier) {
+    case 'speed':
+      return {
+        samples: 12,
+        depth: 2,
+        topM: 3,
+        endgame: false,
+        endgameTotalCards: 20,
+        endgameMinSeatCards: 5,
+        endgameFatalThreshold: 5,
+        nodeBudget: 2400,
+        budgetMs: 12,
+        baseSeed: 20261223,
+        terminalUpgradeWeight: 100,
+        tacticalQCloseMargin: 0.02,
+      };
+    case 'balanced':
+      return {
+        samples: 24,
+        depth: 3,
+        topM: 3,
+        endgame: false,
+        endgameTotalCards: 20,
+        endgameMinSeatCards: 5,
+        endgameFatalThreshold: 5,
+        nodeBudget: 4800,
+        budgetMs: 28,
+        baseSeed: 20261223,
+        terminalUpgradeWeight: 100,
+        tacticalQCloseMargin: 0.02,
+      };
+    case 'deep':
+      return {
+        samples: 36,
+        depth: 4,
+        topM: 3,
+        endgame: true,
+        endgameTotalCards: 20,
+        endgameMinSeatCards: 5,
+        endgameFatalThreshold: 5,
+        nodeBudget: 7200,
+        budgetMs: 46,
+        baseSeed: 20261223,
+        terminalUpgradeWeight: 100,
+        tacticalQCloseMargin: 0.02,
+      };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 结果类型
+// ---------------------------------------------------------------------------
+
+/** 决策模式：shortcut=H0/H1 短路；quick=战术触发未命中（单步直觉）；full=跑满搜索树 */
+export type DanZeroDecisionMode = 'shortcut' | 'quick' | 'full';
+
+/** 耗时切片（毫秒） */
+export interface DanZeroDecisionTiming {
+  /** 动作枚举（legalActions 计算） */
+  readonly actionEnumMs: number;
+  /** 特征编码（encodeState + encodeAction） */
+  readonly encodeMs: number;
+  /** 神经网络前向（predictBatchWithSharedState） */
+  readonly nnMs: number;
+  /** 树搜索递归与汇总（总耗时 − 前三者，展示用） */
+  readonly treeMs: number;
+  /** 总耗时 */
+  readonly totalMs: number;
+}
+
+/** 统计 */
+export interface DanZeroSearchStats {
+  /** 单手推演探索的节点总数（树递归入子树次数） */
+  readonly exploredNodes: number;
+  /** 采样世界数（成功评估采样数，≤ samples） */
+  readonly sampledWorlds: number;
+  /** 根候选数（NN 排序后的动作数） */
+  readonly rootCandidates: number;
+}
+
+/** 搜索决策完整结果 */
+export interface DanZeroSearchResult {
+  readonly action: AgentAction;
+  readonly reason: string;
+  readonly mode: DanZeroDecisionMode;
+  readonly triggerMode: DanZeroTriggerMode;
+  readonly depthTier: DanZeroDepthTier;
+  readonly timing: DanZeroDecisionTiming;
+  readonly stats: DanZeroSearchStats;
+  /** full 模式下列出根候选对应汇总均值（与根候选数对齐） */
+  readonly candidateMeanScores?: readonly number[];
+}
+
+export interface DanZeroSearchOptions {
+  /** 时钟（缺省 performance.now，可注入便于测试） */
+  readonly now?: () => number;
+  /** 显式覆盖参数（缺省按档位取默认） */
+  readonly params?: DanZeroSearchParameters;
+  /** 采样随机源（缺省由 Observation 指纹 + baseSeed 派生，可注入复现） */
+  readonly rng?: Rng;
+  /**
+   * 按次覆盖 DanZeroEncoder 的「只 PASS 过」哨兵口径（缺省读取全局开关）：
+   * - true：恰好 1 次 PASS → 全 -1（原始 DanZero 哨兵口径）；
+   * - false：只 PASS 过 → 全 0（满血口径）。
+   * 单步直觉、根候选剪枝、树内节点与叶子估值统一使用该口径，保证搜索内部特征一致。
+   */
+  readonly useMinusOneForPassOnly?: boolean;
+}
+
+/** 把搜索选项里的编码口径转成 encodeState 的第 3 个参数（缺省 undefined = 跟随全局开关） */
+function encodeOptionsOf(options: DanZeroSearchOptions): DanZeroEncodeOptions | undefined {
+  return options.useMinusOneForPassOnly === undefined
+    ? undefined
+    : { useMinusOneForPassOnly: options.useMinusOneForPassOnly };
+}
+
+// ---------------------------------------------------------------------------
+// 观测指纹种子（同 Observation + 同 baseSeed → 同采样序列，决策可复现）
+// ---------------------------------------------------------------------------
+
+export function seedForObservation(observation: Observation, baseSeed: number): number {
+  let hash = (baseSeed | 0) ^ 0x9e3779b9;
+  const mix = (text: string): void => {
+    for (let i = 0; i < text.length; i += 1) {
+      hash = Math.imul(hash ^ text.charCodeAt(i), 0x85ebca6b) | 0;
+    }
+  };
+  mix(observation.level);
+  for (const card of observation.hand) mix(card.id);
+  for (const seat of [0, 1, 2, 3] as const) mix(String(observation.handCounts[seat]));
+  if (observation.lastPlay) {
+    mix(String(observation.lastPlay.key));
+    for (const card of observation.lastPlay.cards) mix(card.id);
+    mix(String(observation.lastPlaySeat ?? -1));
+  }
+  for (const seat of observation.finishedOrder) mix(String(seat));
+  mix(String(observation.playHistory.length));
+  return hash >>> 0;
+}
+
+// ---------------------------------------------------------------------------
+// 残局判定
+// ---------------------------------------------------------------------------
+
+/** 残局判定：四家总余牌 ≤ total 或任一家 ≤ minSeat */
+export function isEndgameByCounts(
+  counts: readonly number[],
+  total: number,
+  minSeat: number,
+): boolean {
+  const totalCards = counts.reduce((sum, value) => sum + value, 0);
+  const minCard = Math.min(...counts);
+  return totalCards <= total || minCard <= minSeat;
+}
+
+function isEndgameSimulation(sim: GameSimulator, params: DanZeroSearchParameters): boolean {
+  const counts = [0, 1, 2, 3].map((seat) => sim.handOf(seat as Seat).length);
+  return isEndgameByCounts(counts, params.endgameTotalCards, params.endgameMinSeatCards);
+}
+
+function isEndgameObservation(obs: Observation, params: DanZeroSearchParameters): boolean {
+  const counts = [0, 1, 2, 3].map((seat) => obs.handCounts[seat as Seat]);
+  return isEndgameByCounts(counts, params.endgameTotalCards, params.endgameMinSeatCards);
+}
+
+/**
+ * 战术触发判定：残局 / 生死局（任一家 ≤ fatal 张）/ 或 Q 极其接近（调用方传入 closeQ）。
+ * 常规大顺风局面返回 false（走 10ms 单步直觉即可）。
+ */
+export function shouldTriggerDeepSearch(
+  observation: Observation,
+  params: DanZeroSearchParameters,
+  closeQ = false,
+): boolean {
+  const fatal = [0, 1, 2, 3].some(
+    (seat) => observation.handCounts[seat as Seat] <= params.endgameFatalThreshold,
+  );
+  if (params.endgame) return isEndgameObservation(observation, params) || fatal || closeQ;
+  return fatal || closeQ;
+}
+
+// ---------------------------------------------------------------------------
+// 动作者视角局面重建（供 NN 编码）
+// ---------------------------------------------------------------------------
+
+/** 把 base-relative 座位换算成「以 mover 为观察者」的相对座位：(m − mover + 4) % 4 */
+function relativeToMover(seat: Seat, mover: Seat): Seat {
+  return ((((seat - mover) % 4) + 4) % 4) as Seat;
+}
+
+function otherTeam(team: TeamId): TeamId {
+  return team === 'northSouth' ? 'eastWest' : 'northSouth';
+}
+
+/** 动作者属于哪个队：0/2 为根观察者同队，1/3 为另一队 */
+function moverTeam(observation: Observation, mover: Seat): TeamId {
+  const self = observation.teamLevels?.selfTeam ?? 'northSouth';
+  return isOpponentSeat(mover) ? otherTeam(self) : self;
+}
+
+/** 以 mover 为观察者、从 sim 重建公开 Observation（供 encodeState，绝不虚构信息） */
+function reconstructObservation(
+  sim: GameSimulator,
+  mover: Seat,
+  playHistory: readonly PlayRecord[],
+  base: Observation,
+): Observation {
+  const handCounts: Record<Seat, number> = { 0: 0, 1: 0, 2: 0, 3: 0 };
+  for (const rel of [0, 1, 2, 3] as const) {
+    handCounts[rel] = sim.handOf(relativeToMover(mover, rel)).length;
+  }
+  const finishedOrder: Seat[] = [];
+  for (const abs of [0, 1, 2, 3] as const) {
+    if (sim.handOf(abs as Seat).length === 0) {
+      const rel = relativeToMover(abs as Seat, mover);
+      if (!finishedOrder.includes(rel)) finishedOrder.push(rel);
+    }
+  }
+  const history: PlayRecord[] = [];
+  for (const record of playHistory) {
+    history.push({
+      seat: relativeToMover(record.seat, mover),
+      combo: record.combo,
+      remaining: record.remaining,
+      leading: record.leading,
+    });
+  }
+  let teamLevels: Observation['teamLevels'] = base.teamLevels;
+  if (base.teamLevels) {
+    teamLevels = {
+      northSouth: base.teamLevels.northSouth,
+      eastWest: base.teamLevels.eastWest,
+      selfTeam: moverTeam(base, mover),
+    };
+  }
+  const lastPlay = sim.lastPlayCombo();
+  const lastPlaySeat = sim.lastPlayOwner();
+  return Object.freeze({
+    hand: Object.freeze(sim.handOf(mover)),
+    handCounts: Object.freeze(handCounts),
+    playHistory: Object.freeze(history),
+    lastPlay,
+    lastPlaySeat: lastPlaySeat === null ? null : relativeToMover(lastPlaySeat, mover),
+    finishedOrder: Object.freeze(finishedOrder),
+    level: base.level,
+    teamLevels,
+    tribute: base.tribute,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// NN 编码 + 前向（动作剪枝与叶子估值共用）
+// ---------------------------------------------------------------------------
+
+interface EncodedMover {
+  readonly mover: Seat;
+  /** 当前动作者是否属于根（我）队伍 */
+  readonly moverIsMine: boolean;
+  readonly state: Float32Array;
+  readonly actions: readonly (Combo | 'pass')[];
+  readonly vectors: readonly Float32Array[];
+}
+
+export interface SearchTimingParts {
+  actionEnumMs: number;
+  encodeMs: number;
+  nnMs: number;
+}
+
+function emptyTiming(): SearchTimingParts {
+  return { actionEnumMs: 0, encodeMs: 0, nnMs: 0 };
+}
+
+/** 以动作者视角编码当前节点并累计耗时切片 */
+function encodeMoverActions(
+  sim: GameSimulator,
+  playHistory: readonly PlayRecord[],
+  base: Observation,
+  timing: SearchTimingParts | null,
+  now: () => number,
+  encodeOptions?: DanZeroEncodeOptions,
+): EncodedMover | null {
+  const obs = reconstructObservation(sim, sim.turnSeat(), playHistory, base);
+  const t0 = now();
+  const state = encodeState(obs, undefined, encodeOptions);
+  const t1 = now();
+  const legalInfo = legalCombos(obs.hand, obs.level, obs.lastPlay);
+  const t2 = now();
+  const actions: (Combo | 'pass')[] = [...legalInfo.combos];
+  if (legalInfo.canPass) actions.push('pass');
+  if (actions.length === 0) return null;
+  const vectors = actions.map((action) => encodeAction(action));
+  const t3 = now();
+  if (timing) {
+    timing.actionEnumMs += t2 - t1;
+    timing.encodeMs += t1 - t0 + (t3 - t2);
+  }
+  const mover = sim.turnSeat();
+  return {
+    mover,
+    moverIsMine: !isOpponentSeat(mover),
+    state,
+    actions,
+    vectors,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 搜索上下文
+// ---------------------------------------------------------------------------
+
+interface SearchCtx {
+  readonly model: DanZeroModel;
+  readonly params: DanZeroSearchParameters;
+  readonly now: () => number;
+  readonly deadline: number;
+  readonly base: Observation;
+  readonly timing: SearchTimingParts;
+  /** 节点 / 叶子编码口径（undefined = 跟随 DanZeroEncoder 全局开关） */
+  readonly encodeOptions: DanZeroEncodeOptions | undefined;
+  /** 预算超限（墙钟 / 节点）后置 true，逐层快速上浮 */
+  budgetExceeded: boolean;
+  exploredNodes: number;
+}
+
+function makeCtx(
+  model: DanZeroModel,
+  params: DanZeroSearchParameters,
+  now: () => number,
+  base: Observation,
+  encodeOptions?: DanZeroEncodeOptions,
+): SearchCtx {
+  return {
+    model,
+    params,
+    now,
+    deadline: now() + params.budgetMs,
+    base,
+    timing: emptyTiming(),
+    encodeOptions,
+    budgetExceeded: false,
+    exploredNodes: 0,
+  };
+}
+
+/** 叶子 / 深度耗尽节点的神经估值：双方队伍残局 Q 值差（终局用放大升级分） */
+function leafValue(
+  sim: GameSimulator,
+  playHistory: readonly PlayRecord[],
+  ctx: SearchCtx,
+): number {
+  const terminal = sim.terminalValue();
+  if (terminal !== null) return terminal * ctx.params.terminalUpgradeWeight;
+  const enc = encodeMoverActions(
+    sim,
+    playHistory,
+    ctx.base,
+    ctx.timing,
+    ctx.now,
+    ctx.encodeOptions,
+  );
+  if (enc === null) return 0;
+  const nnStart = ctx.now();
+  const qs = ctx.model.predictBatchWithSharedState(enc.state, enc.vectors);
+  ctx.timing.nnMs += ctx.now() - nnStart;
+  let qMax = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < qs.length; i += 1) {
+    if (qs[i] > qMax) qMax = qs[i];
+  }
+  return enc.moverIsMine ? qMax : -qMax;
+}
+
+const MAX_DEPTH = Number.MAX_SAFE_INTEGER;
+
+/**
+ * NN Top-M 动作剪枝：对全部合法动作打分，保留 Q 最高前 M（H1 收尾动作恒保留）。
+ * allowAction（可选）：只让通过常识底线的动作参与排序与保留（根节点用于 H6/H7 禁炸），
+ * 在「选 Top-M 之前」生效，避免 NN 的前三全是炸弹时把安全候选全部挤掉。
+ */
+function pruneByNN(
+  sim: GameSimulator,
+  playHistory: readonly PlayRecord[],
+  ctx: SearchCtx,
+  retainFinishers: boolean,
+  allowAction?: (action: Combo | 'pass') => boolean,
+): readonly (Combo | 'pass')[] {
+  const enc = encodeMoverActions(
+    sim,
+    playHistory,
+    ctx.base,
+    ctx.timing,
+    ctx.now,
+    ctx.encodeOptions,
+  );
+  if (enc === null) return [];
+  const nnStart = ctx.now();
+  const qs = ctx.model.predictBatchWithSharedState(enc.state, enc.vectors);
+  ctx.timing.nnMs += ctx.now() - nnStart;
+  const mover = enc.mover;
+  const myHandSize = sim.handOf(mover).length;
+  const allowed = (action: Combo | 'pass'): boolean =>
+    allowAction === undefined || allowAction(action);
+  const finishers = enc.actions.filter(
+    (a) => a !== 'pass' && a.size === myHandSize && allowed(a),
+  );
+  const order = enc.actions
+    .map((_, i) => i)
+    .filter((i) => allowed(enc.actions[i]))
+    .sort((a, b) => qs[b] - qs[a]);
+  const keep: (Combo | 'pass')[] = [];
+  const seen = new Set<string>();
+  const keyOf = (a: Combo | 'pass'): string =>
+    a === 'pass'
+      ? 'pass'
+      : `${a.type}:${a.key}:${a.cards.map((c) => c.id).sort().join(',')}`;
+  const add = (a: Combo | 'pass'): void => {
+    const k = keyOf(a);
+    if (!seen.has(k)) {
+      seen.add(k);
+      keep.push(a);
+    }
+  };
+  const limit = Math.max(1, Math.floor(ctx.params.topM));
+  if (retainFinishers) for (const finisher of finishers) add(finisher);
+  for (const index of order) {
+    if (keep.length >= limit) break;
+    add(enc.actions[index]);
+  }
+  return keep;
+}
+
+/** 2v2 团队 minimax：MAX=我队，MIN=敌队；NN 剪枝 + NN 叶子估值 + 终局放大 */
+function minimax(
+  sim: GameSimulator,
+  playHistory: PlayRecord[],
+  depth: number,
+  alpha: number,
+  beta: number,
+  ctx: SearchCtx,
+): number {
+  ctx.exploredNodes += 1;
+  if (ctx.budgetExceeded) return leafValue(sim, playHistory, ctx);
+  if (ctx.now() > ctx.deadline || ctx.exploredNodes >= ctx.params.nodeBudget) {
+    ctx.budgetExceeded = true;
+    return leafValue(sim, playHistory, ctx);
+  }
+  if (sim.isFinished) {
+    const terminal = sim.terminalValue();
+    return terminal === null ? 0 : terminal * ctx.params.terminalUpgradeWeight;
+  }
+  const effectiveDepth =
+    ctx.params.endgame && isEndgameSimulation(sim, ctx.params) ? MAX_DEPTH : depth;
+  if (effectiveDepth <= 0) return leafValue(sim, playHistory, ctx);
+  const actingSeat = sim.turnSeat();
+  const maximizing = !isOpponentSeat(actingSeat);
+  const actions = pruneByNN(sim, playHistory, ctx, false);
+  if (actions.length === 0) return leafValue(sim, playHistory, ctx);
+  let value = maximizing ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+  let hasValue = false;
+  for (const action of actions) {
+    const snap = sim.snapshot();
+    const historyLen = playHistory.length;
+    try {
+      sim.apply(action);
+    } catch {
+      sim.restore(snap);
+      playHistory.length = historyLen;
+      continue;
+    }
+    playHistory.push({
+      seat: actingSeat,
+      combo: action === 'pass' ? null : action,
+      remaining: sim.handOf(actingSeat).length,
+      leading: false,
+    });
+    const child = minimax(sim, playHistory, effectiveDepth - 1, alpha, beta, ctx);
+    sim.restore(snap);
+    playHistory.length = historyLen;
+    if (ctx.budgetExceeded) return hasValue ? value : child;
+    if (maximizing) {
+      if (!hasValue || child > value) value = child;
+      if (value > alpha) alpha = value;
+    } else {
+      if (!hasValue || child < value) value = child;
+      if (value < beta) beta = value;
+    }
+    hasValue = true;
+    if (alpha >= beta) break;
+  }
+  return hasValue ? value : leafValue(sim, playHistory, ctx);
+}
+
+function actionLabel(action: Combo | 'pass'): string {
+  return action === 'pass' ? 'pass' : `${action.type}@${action.cards.length}x${action.key}`;
+}
+
+// ---------------------------------------------------------------------------
+// 常识底线 H6 / H7（团队安全）
+// ---------------------------------------------------------------------------
+
+/**
+ * H6 / H7 团队安全底线（与 ai_v2 HeuristicAgent 的同名硬规则同源，压测中定位的缺陷修复）：
+ * - H6「不炸队友」：桌面最大牌是队友（相对座位 2）出的 → 剔除全部炸弹类候选；
+ *   剔除后为空数组表示「只能 PASS」（调用方在允许 pass 时必须走 PASS）。
+ * - H7「不轻易领炸」：领出（lastPlay 为 null）且存在非炸弹候选 → 剔除炸弹类候选；
+ *   整手只剩炸弹类时才允许领出炸弹。
+ * 其余情形（跟对手的牌且不是炸队友 / 领出但全是炸弹）原样返回。
+ *
+ * 说明：H1「一手走完必出完」在 preSearch 更早处已短路返回，本函数只处理非收尾候选。
+ */
+export function applyTeamSafetyRules(
+  observation: Observation,
+  combos: readonly Combo[],
+): readonly Combo[] {
+  if (observation.lastPlay !== null && observation.lastPlaySeat === 2) {
+    // H6：不炸队友（含同花顺 / 天王炸）
+    return combos.filter((combo) => !isBombClass(combo));
+  }
+  if (observation.lastPlay === null) {
+    // H7：领出时能用常规牌型就不用炸弹
+    const nonBombs = combos.filter((combo) => !isBombClass(combo));
+    if (nonBombs.length > 0) return nonBombs;
+  }
+  return combos;
+}
+
+// ---------------------------------------------------------------------------
+// 单步直觉 / 触发判定 / 树搜索主流程
+// ---------------------------------------------------------------------------
+
+/** 单步直觉候选列表：安全候选 + 允许时在末尾追加 PASS */
+function candidateList(legal: readonly Combo[], canPass: boolean): (Combo | 'pass')[] {
+  const candidates: (Combo | 'pass')[] = [...legal];
+  if (canPass) candidates.push('pass');
+  return candidates;
+}
+
+/** 一次批量前向给候选打分（战术触发判定与单步直觉共用同一份 Q，避免重复前向） */
+function scoreCandidates(
+  model: DanZeroModel,
+  observation: Observation,
+  candidates: readonly (Combo | 'pass')[],
+  encodeOptions?: DanZeroEncodeOptions,
+): Float32Array {
+  const state = encodeState(observation, undefined, encodeOptions);
+  const vectors = candidates.map((candidate) => encodeAction(candidate));
+  return model.predictBatchWithSharedState(state, vectors);
+}
+
+/** Q 极其接近检测（战术触发用）：前两名 Q 差 ≤ margin → 触发深搜 */
+function scoresAreClose(scores: Float32Array, margin: number): boolean {
+  if (scores.length < 2) return false;
+  let first = Number.NEGATIVE_INFINITY;
+  let second = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < scores.length; i += 1) {
+    if (scores[i] > first) {
+      second = first;
+      first = scores[i];
+    } else if (scores[i] > second) {
+      second = scores[i];
+    }
+  }
+  return first - second <= margin;
+}
+
+/** 单步直觉（战术触发未命中 / 深搜失败时的 10ms 决策）：取 Q 最高（同分保持候选顺序） */
+function pickArgmax(
+  candidates: readonly (Combo | 'pass')[],
+  scores: Float32Array,
+): Combo | 'pass' {
+  let bestIndex = 0;
+  let bestQ = scores[0];
+  for (let i = 1; i < scores.length; i += 1) {
+    if (scores[i] > bestQ) {
+      bestQ = scores[i];
+      bestIndex = i;
+    }
+  }
+  return candidates[bestIndex];
+}
+
+/**
+ * 根节点的炸弹许可（H6 / H7）：
+ * - 领出（lastPlay 为 null）：H7 禁炸（任何单张都能领出，故「整手皆炸」不存在，收尾由 H1 豁免）；
+ * - 桌面为队友最大牌：H6 禁炸（不炸队友，含同花顺 / 天王炸）；
+ * - 其余（跟对手的牌）：允许炸弹。
+ */
+function rootBombsAllowed(observation: Observation): boolean {
+  if (observation.lastPlay === null) return false; // H7
+  if (observation.lastPlaySeat === 2) return false; // H6
+  return true;
+}
+
+/**
+ * 根候选的 H1 / H6 / H7 收尾：可放弃跟牌（canPass）且「队友在桌面 / 无可用候选」时恒保留 PASS，
+ * 避免 NN Top-M 把 PASS 剪掉后被迫跟牌或炸队友。
+ */
+function ensureRootPass(
+  observation: Observation,
+  pruned: readonly (Combo | 'pass')[],
+): readonly (Combo | 'pass')[] {
+  if (observation.lastPlay === null) return pruned; // 领出不允许 PASS
+  if (pruned.includes('pass')) return pruned;
+  const partnerOnTable = observation.lastPlaySeat === 2;
+  if (partnerOnTable || pruned.length === 0) return [...pruned, 'pass'];
+  return pruned;
+}
+
+/**
+ * 根候选：NN 剪枝 + H1 收尾恒留 + H6/H7 团队安全底线（禁炸在选 Top-M 之前生效）。
+ * probeWorld 仅在根处确定动作者恒为 0（我队），实际编码仅依赖公开观测与手牌。
+ */
+export function rootCandidateActions(
+  model: DanZeroModel,
+  observation: Observation,
+  probeWorld: HiddenHands,
+  params: DanZeroSearchParameters,
+  options: DanZeroSearchOptions,
+): readonly (Combo | 'pass')[] {
+  const now = options.now ?? (() => performance.now());
+  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options));
+  const rootSim = GameSimulator.fromObservation(observation, probeWorld);
+  const bombsAllowed = rootBombsAllowed(observation);
+  const handSize = observation.hand.length;
+  const allowAction = (action: Combo | 'pass'): boolean => {
+    if (action === 'pass') return true;
+    if (action.size === handSize) return true; // H1：收尾动作恒留（优先于 H6 / H7）
+    return !isBombClass(action) || bombsAllowed;
+  };
+  const pruned = pruneByNN(rootSim, observation.playHistory, ctx, true, allowAction);
+  return ensureRootPass(observation, pruned);
+}
+
+/** 一批世界在根候选上的评估结果（供主线程汇总） */
+export interface SearchChunkResult {
+  /** 与根候选对齐的动作得分累加 */
+  readonly sums: readonly number[];
+  /** 与根候选对齐的统计世界数 */
+  readonly counts: readonly number[];
+  readonly exploredNodes: number;
+  readonly sampledWorlds: number;
+  readonly timing: SearchTimingParts;
+}
+
+/**
+ * 对一批世界 × 根候选跑 minimax，汇总各候选得分。
+ * 主线程内联与多个 Worker 各自调用本函数处理世界子块，再把各块 Sums/Counts 求和即得
+ * 与「单线程跑全部世界」逐位一致的结果（跨核分发一致性的核心）。
+ *
+ * 注意：预算（nodeBudget / budgetMs）按「本次调用」独立计量。任一方触发预算截断后，
+ * 分块评估与单线程全量评估不再逐位一致（单线程按整批计量、分块则每块各有一份预算，
+ * 因此多核下实际投入的搜索量更大）。需要严格一致时应给足预算。
+ */
+export function evaluateSearchChunk(
+  model: DanZeroModel,
+  observation: Observation,
+  worlds: readonly HiddenHands[],
+  rootActions: readonly (Combo | 'pass')[],
+  params: DanZeroSearchParameters,
+  options: DanZeroSearchOptions,
+): SearchChunkResult {
+  const now = options.now ?? (() => performance.now());
+  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options));
+  const n = rootActions.length;
+  const sums = new Array<number>(n).fill(0);
+  const counts = new Array<number>(n).fill(0);
+  for (const world of worlds) {
+    const sim = GameSimulator.fromObservation(observation, world);
+    const history = [...observation.playHistory];
+    const baseSnap = sim.snapshot();
+    for (let ci = 0; ci < n; ci += 1) {
+      if (ctx.budgetExceeded) break;
+      sim.restore(baseSnap);
+      history.length = observation.playHistory.length;
+      const candidate = rootActions[ci];
+      try {
+        sim.apply(candidate);
+      } catch {
+        continue;
+      }
+      history.push({
+        seat: 0,
+        combo: candidate === 'pass' ? null : candidate,
+        remaining: sim.handOf(0).length,
+        leading: false,
+      });
+      sums[ci] += minimax(
+        sim,
+        history,
+        params.depth,
+        Number.NEGATIVE_INFINITY,
+        Number.POSITIVE_INFINITY,
+        ctx,
+      );
+      counts[ci] += 1;
+    }
+  }
+  return {
+    sums,
+    counts,
+    exploredNodes: ctx.exploredNodes,
+    sampledWorlds: worlds.length,
+    timing: ctx.timing,
+  };
+}
+
+/**
+ * 汇总各根候选的均值并选出最优候选。
+ *
+ * 关键修正（压测定位）：预算截断时部分候选可能一个世界都没评估到（counts === 0）。
+ * 旧逻辑把它们当 0 分参与比较，而真实评估出的均值常为负（Q 值区间约 [-3, +1]），
+ * 于是「未评估候选」反而胜出 → 实际是随机挑一个没算过的动作（表现为乱炸队友 / 胜率下降）。
+ * 现逻辑：只有 counts > 0 的候选才有资格参与比较；若全部未评估，退回 index 0
+ * （rootActions 已按 NN Q 降序剪枝，index 0 即 NN 首选）。
+ */
+function selectBestCandidate(chunk: {
+  readonly sums: readonly number[];
+  readonly counts: readonly number[];
+}): { readonly bestIdx: number; readonly meanScores: number[] } {
+  const n = chunk.sums.length;
+  const meanScores = new Array<number>(n);
+  let bestIdx = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let ci = 0; ci < n; ci += 1) {
+    if (chunk.counts[ci] === 0) {
+      meanScores[ci] = 0; // 展示用占位（未评估）
+      continue;
+    }
+    const score = chunk.sums[ci] / chunk.counts[ci];
+    meanScores[ci] = score;
+    if (score > bestScore + 1e-9) {
+      bestScore = score;
+      bestIdx = ci;
+    }
+  }
+  return { bestIdx, meanScores };
+}
+
+/** 树搜索：采样 K 世界 → 根候选 → 整批世界评估汇总，返回选中动作 + 均值 + 耗时 + 统计 */
+function runFullSearch(
+  model: DanZeroModel,
+  observation: Observation,
+  belief: Belief,
+  params: DanZeroSearchParameters,
+  options: DanZeroSearchOptions,
+): {
+  readonly action: Combo | 'pass';
+  readonly reason: string;
+  readonly candidateMeanScores: readonly number[];
+  readonly timing: SearchTimingParts;
+  readonly stats: {
+    readonly exploredNodes: number;
+    readonly sampledWorlds: number;
+    readonly rootCandidates: number;
+  };
+} {
+  const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));
+  const sampleTarget = Math.max(1, Math.floor(params.samples));
+  const worlds: HiddenHands[] = [];
+  for (let s = 0; s < sampleTarget; s += 1) {
+    worlds.push(belief.sampleHiddenHands(rng));
+  }
+  if (worlds.length === 0) {
+    const fallback = legalFirst(observation);
+    return {
+      action: fallback,
+      reason: 'danzero-search: 采样超限，兜底首动作',
+      candidateMeanScores: [],
+      timing: emptyTiming(),
+      stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+    };
+  }
+  const rootActions = rootCandidateActions(model, observation, worlds[0], params, options);
+  if (rootActions.length === 0) {
+    const fallback = legalFirst(observation);
+    return {
+      action: fallback,
+      reason: 'danzero-search: 根动作为空，兜底首动作',
+      candidateMeanScores: [0],
+      timing: emptyTiming(),
+      stats: {
+        exploredNodes: 0,
+        sampledWorlds: worlds.length,
+        rootCandidates: 0,
+      },
+    };
+  }
+  const chunk = evaluateSearchChunk(model, observation, worlds, rootActions, params, options);
+  const n = chunk.sums.length;
+  const { bestIdx, meanScores } = selectBestCandidate(chunk);
+  return {
+    action: rootActions[bestIdx],
+    reason: `danzero-search: 选中 ${actionLabel(rootActions[bestIdx])} value=${meanScores[bestIdx].toFixed(3)} worlds=${chunk.counts[bestIdx]}`,
+    candidateMeanScores: meanScores,
+    timing: chunk.timing,
+    stats: {
+      exploredNodes: chunk.exploredNodes,
+      sampledWorlds: chunk.sampledWorlds,
+      rootCandidates: n,
+    },
+  };
+}
+
+/** 兜底动作：优先合法首动作，否则 pass */
+function legalFirst(observation: Observation): Combo | 'pass' {
+  const guard = legalCombos(observation.hand, observation.level, observation.lastPlay);
+  return guard.combos.length > 0 ? guard.combos[0] : guard.canPass ? 'pass' : 'pass';
+}
+
+function zeroTiming(totalMs: number): DanZeroDecisionTiming {
+  return { actionEnumMs: 0, encodeMs: 0, nnMs: 0, treeMs: 0, totalMs };
+}
+
+/**
+ * 短路 / 战术触发前置判定：返回已就绪决策（H0/H1/无合法/单步直觉），或 null（需要深搜）。
+ * 共享于单线程 decideSearch 与多核 decideSearchWithPool。
+ */
+function preSearch(
+  observation: Observation,
+  model: DanZeroModel,
+  params: DanZeroSearchParameters,
+  tier: DanZeroDepthTier,
+  triggerMode: DanZeroTriggerMode,
+  now: () => number,
+  start: number,
+  encodeOptions?: DanZeroEncodeOptions,
+): DanZeroSearchResult | null {
+  const legalInfo = legalCombos(observation.hand, observation.level, observation.lastPlay);
+  if (legalInfo.combos.length === 0) {
+    if (!legalInfo.canPass) throw new Error('DanZeroSearchEngine: legal 为空且不允许 pass');
+    return {
+      action: 'pass',
+      reason: 'danzero-search: 无合法出牌',
+      mode: 'shortcut',
+      triggerMode,
+      depthTier: tier,
+      timing: zeroTiming(now() - start),
+      stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+    };
+  }
+  if (legalInfo.combos.length === 1 && !legalInfo.canPass) {
+    return {
+      action: legalInfo.combos[0],
+      reason: 'H0: 唯一合法动作直出',
+      mode: 'shortcut',
+      triggerMode,
+      depthTier: tier,
+      timing: zeroTiming(now() - start),
+      stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+    };
+  }
+  const finisher = legalInfo.combos.find((combo) => combo.size === observation.hand.length);
+  if (finisher) {
+    return {
+      action: finisher,
+      reason: 'H1: 一手走完必出完',
+      mode: 'shortcut',
+      triggerMode,
+      depthTier: tier,
+      timing: zeroTiming(now() - start),
+      stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+    };
+  }
+  // H6 / H7 团队安全底线：先剔炸弹（不炸队友 / 不轻易领炸），再进入触发判定与单步直觉
+  const safeCombos = applyTeamSafetyRules(observation, legalInfo.combos);
+  if (safeCombos.length === 0 && legalInfo.canPass) {
+    // 队友在桌面且所有候选都是炸弹：宁可 PASS 也不炸队友
+    return {
+      action: 'pass',
+      reason: 'H6: 桌面为队友最大牌且无安全候选 → 不炸队友，PASS',
+      mode: 'shortcut',
+      triggerMode,
+      depthTier: tier,
+      timing: zeroTiming(now() - start),
+      stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+    };
+  }
+  const safeCandidates = candidateList(
+    safeCombos.length > 0 ? safeCombos : legalInfo.combos,
+    legalInfo.canPass,
+  );
+  let shouldDeep = triggerMode === 'always';
+  let scores: Float32Array | null = null;
+  if (!shouldDeep) {
+    // 战术触发判定与单步直觉共用同一份 Q：只做一次批量前向
+    scores = scoreCandidates(model, observation, safeCandidates, encodeOptions);
+    const closeQ = scoresAreClose(scores, params.tacticalQCloseMargin);
+    shouldDeep = shouldTriggerDeepSearch(observation, params, closeQ);
+  }
+  if (!shouldDeep && scores !== null) {
+    return {
+      action: pickArgmax(safeCandidates, scores),
+      reason: 'danzero-search: 战术触发未命中，10ms 单步直觉',
+      mode: 'quick',
+      triggerMode,
+      depthTier: tier,
+      timing: zeroTiming(now() - start),
+      stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+    };
+  }
+  return null;
+}
+
+/** 把深搜各耗时切片 / 统计拼装为完整结果 */
+function assembleFull(
+  parts: SearchTimingParts,
+  totalMs: number,
+  triggerMode: DanZeroTriggerMode,
+  tier: DanZeroDepthTier,
+  action: Combo | 'pass',
+  reason: string,
+  stats: DanZeroSearchStats,
+  candidateMeanScores: readonly number[],
+): DanZeroSearchResult {
+  const treeMs = Math.max(
+    0,
+    totalMs - parts.actionEnumMs - parts.encodeMs - parts.nnMs,
+  );
+  return {
+    action,
+    reason,
+    mode: 'full',
+    triggerMode,
+    depthTier: tier,
+    timing: {
+      actionEnumMs: parts.actionEnumMs,
+      encodeMs: parts.encodeMs,
+      nnMs: parts.nnMs,
+      treeMs,
+      totalMs,
+    },
+    stats,
+    candidateMeanScores,
+  };
+}
+
+/**
+ * 决策统一入口（供测速面板 / 单测调用，单线程）：
+ * H0/H1 短路 → 战术触发判定 → 单步直觉或跑满搜索树。永不阻塞（受预算钳制）。
+ */
+export function decideSearch(
+  observation: Observation,
+  belief: Belief,
+  model: DanZeroModel,
+  tier: DanZeroDepthTier,
+  triggerMode: DanZeroTriggerMode,
+  options: DanZeroSearchOptions = {},
+): DanZeroSearchResult {
+  const now = options.now ?? (() => performance.now());
+  const params = options.params ?? searchParametersForTier(tier);
+  const start = now();
+  const pre = preSearch(
+    observation,
+    model,
+    params,
+    tier,
+    triggerMode,
+    now,
+    start,
+    encodeOptionsOf(options),
+  );
+  if (pre !== null) return pre;
+  const full = runFullSearch(model, observation, belief, params, options);
+  return assembleFull(
+    full.timing,
+    now() - start,
+    triggerMode,
+    tier,
+    full.action,
+    full.reason,
+    full.stats,
+    full.candidateMeanScores,
+  );
+}
+
+/**
+ * 决策统一入口（多核版，供测速面板 / 极客调试）：
+ * 深搜路径的 K 世界评估经 WorkerPool 跨核分发后汇总；1 核 / 不支持 Worker 时池自动降级主线程内联。
+ */
+export async function decideSearchWithPool(
+  observation: Observation,
+  belief: Belief,
+  model: DanZeroModel,
+  tier: DanZeroDepthTier,
+  triggerMode: DanZeroTriggerMode,
+  pool: WorkerPool | null,
+  options: DanZeroSearchOptions = {},
+): Promise<DanZeroSearchResult> {
+  const now = options.now ?? (() => performance.now());
+  const params = options.params ?? searchParametersForTier(tier);
+  const start = now();
+  const pre = preSearch(
+    observation,
+    model,
+    params,
+    tier,
+    triggerMode,
+    now,
+    start,
+    encodeOptionsOf(options),
+  );
+  if (pre !== null) return Promise.resolve(pre);
+  const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));
+  const sampleTarget = Math.max(1, Math.floor(params.samples));
+  const worlds: HiddenHands[] = [];
+  for (let s = 0; s < sampleTarget; s += 1) worlds.push(belief.sampleHiddenHands(rng));
+  if (worlds.length === 0) {
+    const fallback = legalFirst(observation);
+    return assembleFull(
+      emptyTiming(),
+      now() - start,
+      triggerMode,
+      tier,
+      fallback,
+      'danzero-search: 采样超限，兜底首动作',
+      { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+      [],
+    );
+  }
+  const rootActions = rootCandidateActions(model, observation, worlds[0], params, options);
+  if (rootActions.length === 0) {
+    const fallback = legalFirst(observation);
+    return assembleFull(
+      emptyTiming(),
+      now() - start,
+      triggerMode,
+      tier,
+      fallback,
+      'danzero-search: 根动作为空，兜底首动作',
+      { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+      [],
+    );
+  }
+  const job = { model, observation, rootActions, worlds, params, options };
+  const chunk = pool
+    ? await pool.runSearch(job)
+    : evaluateSearchChunk(model, observation, worlds, rootActions, params, options);
+  const n = chunk.sums.length;
+  const { bestIdx, meanScores } = selectBestCandidate(chunk);
+  return assembleFull(
+    {
+      actionEnumMs: chunk.timing.actionEnumMs,
+      encodeMs: chunk.timing.encodeMs,
+      nnMs: chunk.timing.nnMs,
+    },
+    now() - start,
+    triggerMode,
+    tier,
+    rootActions[bestIdx],
+    `danzero-search: 选中 ${actionLabel(rootActions[bestIdx])} value=${meanScores[bestIdx].toFixed(3)} worlds=${chunk.counts[bestIdx]}`,
+    {
+      exploredNodes: chunk.exploredNodes,
+      sampledWorlds: chunk.sampledWorlds,
+      rootCandidates: n,
+    },
+    meanScores,
+  );
+}

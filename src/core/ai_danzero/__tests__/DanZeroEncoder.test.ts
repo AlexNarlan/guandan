@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cards } from '../../__tests__/helpers';
 import { evaluate } from '../../CardEvaluator';
 import { GameRound } from '../../GameRound';
@@ -196,6 +196,15 @@ describe('DanZeroEncoder procUniversal（红桃逢人配 12 维特征）', () =>
 });
 
 describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
+  // 本组用例校验「原始 DanZero 特征口径」（与训练数据一致）：只 PASS 过的座位写全 -1 哨兵。
+  // 全局默认已切换为满血口径（全 0），故这里显式打开哨兵口径，用例结束后恢复默认。
+  beforeEach(() => {
+    setUseMinusOneForPassOnly(true);
+  });
+  afterEach(() => {
+    setUseMinusOneForPassOnly(false);
+  });
+
   it('DANZERO_STATE_BLOCKS 与 danzero_weights_meta.json 的 input_feature_layout 严格一致', () => {
     const metaStateBlocks = META.input_feature_layout.slice(0, 14);
     expect(DANZERO_STATE_BLOCKS.map((block) => [block.name, block.offset, block.length])).toEqual(
@@ -449,11 +458,11 @@ describe('DanZeroEncoder 状态块布局与 encodeState（513 维）', () => {
 
 describe('DanZeroEncoder 「恰好 1 次 PASS → -1」次数相关哨兵与诊断打点', () => {
   afterEach(() => {
-    setUseMinusOneForPassOnly(true);
+    setUseMinusOneForPassOnly(false); // 恢复满血口径默认（全 0）
     setPlayedBlocksTraceSink(null);
   });
 
-  it('默认全局开关为 true（恰好 1 次 PASS → 全 -1）；切换为 false 后回退旧口径全 0（从未行动仍为全 0）', () => {
+  it('默认全局开关为 false（恰好 1 次 PASS → 全 0 满血口径）；切换为 true 后恢复哨兵全 -1', () => {
     const hand = cards('S9');
     const history: PlayRecord[] = [
       playRecord(1, null, 27), // 下家恰好 PASS 1 次（从未出真牌）
@@ -462,18 +471,18 @@ describe('DanZeroEncoder 「恰好 1 次 PASS → -1」次数相关哨兵与诊�
     ];
     const obs = observationOf({ hand, level: '7', playHistory: history });
 
-    expect(getUseMinusOneForPassOnly()).toBe(true);
-    const sentinelState = encodeState(obs);
-    expect(blockOf(sentinelState, 228, 54).every((value) => value === -1)).toBe(true);
-    expect(sumBlock(sentinelState, 282, 54)).toBe(1);
-    expect(sumBlock(sentinelState, 336, 54)).toBe(0);
-
-    setUseMinusOneForPassOnly(false);
     expect(getUseMinusOneForPassOnly()).toBe(false);
     const legacyState = encodeState(obs);
     expect(sumBlock(legacyState, 228, 54)).toBe(0);
     expect(sumBlock(legacyState, 282, 54)).toBe(1);
     expect(sumBlock(legacyState, 336, 54)).toBe(0);
+
+    setUseMinusOneForPassOnly(true);
+    expect(getUseMinusOneForPassOnly()).toBe(true);
+    const sentinelState = encodeState(obs);
+    expect(blockOf(sentinelState, 228, 54).every((value) => value === -1)).toBe(true);
+    expect(sumBlock(sentinelState, 282, 54)).toBe(1);
+    expect(sumBlock(sentinelState, 336, 54)).toBe(0);
   });
 
   it('encodeState options 可按次覆盖全局开关（不改全局值），并上报三家累计块诊断打点', () => {
@@ -519,9 +528,10 @@ describe('DanZeroEncoder 「恰好 1 次 PASS → -1」次数相关哨兵与诊�
       sentinel: false,
       allZero: true,
     });
-    expect(getUseMinusOneForPassOnly()).toBe(true); // 全局值不受按次覆盖影响
+    expect(getUseMinusOneForPassOnly()).toBe(false); // 全局值（默认 false）不受按次覆盖影响
 
     const withSentinel = encodeState(obs, {}, {
+      useMinusOneForPassOnly: true,
       onPlayedBlocks: (blocks) => {
         trace = blocks;
       },
@@ -592,6 +602,7 @@ describe('DanZeroEncoder 「恰好 1 次 PASS → -1」次数相关哨兵与诊�
   });
 
   it('恰好 1 次 PASS 且从未出真牌 → 全 -1 哨兵；PASS 后再出真牌只计真牌', () => {
+    setUseMinusOneForPassOnly(true); // 本用例校验哨兵口径（默认已为满血口径全 0）
     const hand = cards('S9');
     const history: PlayRecord[] = [
       playRecord(1, null, 27), // 下家：恰好 1 次 PASS，从未出真牌 → 全 -1
@@ -633,6 +644,7 @@ describe('DanZeroEncoder 「恰好 1 次 PASS → -1」次数相关哨兵与诊�
   });
 
   it('setPlayedBlocksTraceSink：全局打点回调在每次 encodeState 时触发，传 null 关闭', () => {
+    setUseMinusOneForPassOnly(true); // 打点里 sentinel=true 需要哨兵口径
     const obs = observationOf({
       hand: cards('S9'),
       level: '7',

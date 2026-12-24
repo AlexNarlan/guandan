@@ -1,0 +1,131 @@
+/// <reference types="node" />
+/**
+ * 百局复式对决：【合体新大师（DanZero + 树搜索）】 VS 【旧大师（纯 10ms DanZero）】
+ * （独立基准，不随 npm test 运行）
+ *
+ * 规模：50 副牌 × 2（同牌对调座位各打一局）= 100 局（可用 MASTER_DUEL_DEALS 覆盖）。
+ * - 第一轮：南/北（相对座位 0/2）= 新大师 vs 东/西（1/3）= 旧大师；
+ * - 第二轮：南/北 = 旧大师 vs 东/西 = 新大师。
+ * - 新大师 = DanZeroSearchAgent（DanZero 神经引导树搜索，默认 balanced / tactical）；
+ * - 旧大师 = DanZeroAgent（纯单步 Q 网络 argmax，约 10ms 一手）。
+ * 双方进还贡策略完全一致（ai_v2 困难档智能选贡 / 还贡）。
+ *
+ * 多核：每副（两局）作为独立任务分发给 N 个 worker 线程（默认 8）并行跑，
+ * 主线程按 (dealIndex, roundIndex) 合并 → 与串行逐局结果完全一致，只缩短墙钟时间。
+ *
+ * 可用环境变量（默认即正式基准口径）：
+ * - MASTER_DUEL_DEALS：副数（默认 50 → 100 局；冒烟可设 2）
+ * - MASTER_DUEL_WORKERS：并行 worker 线程数（默认 8；≤1 = 主线程串行）
+ * - MASTER_ENCODER_SENTINEL：1 = 新大师改用哨兵口径（恰好 1 次 PASS → 全 -1）；
+ *   缺省/0 = 新大师满血口径（全 0）。旧大师始终用全局默认（当前全 0）。
+ * - MASTER_SEARCH_TIER / MASTER_SEARCH_TRIGGER：新大师档位与触发模式（默认 balanced / tactical）
+ * - MASTER_SEARCH_BUDGET_MS / MASTER_SEARCH_NODE_BUDGET / MASTER_SEARCH_SAMPLES / MASTER_SEARCH_DEPTH：可选参数覆盖
+ *   （提示：budgetMs 按墙钟截断 → 结果有轻微运行间抖动；若要确定性复现，可把 MASTER_SEARCH_BUDGET_MS 设很大、
+ *    用 MASTER_SEARCH_NODE_BUDGET 作固定节点预算，例如 BUDGET_MS=1000000000 NODE_BUDGET=12）
+ *
+ * 运行：npx vitest run --config vitest.ai-danzero-benchmark.config.ts scripts/ai_danzero/masterDuelBenchmark.test.ts
+ */
+import { describe, expect, it } from 'vitest';
+import { getUseMinusOneForPassOnly } from '../../src/core/ai_danzero/DanZeroEncoder';
+import { searchParametersForTier } from '../../src/core/ai_danzero/DanZeroSearchEngine';
+import type {
+  DanZeroDepthTier,
+  DanZeroSearchParameters,
+  DanZeroTriggerMode,
+} from '../../src/core/ai_danzero/DanZeroSearchEngine';
+import {
+  DEAL_SEED_BASE,
+  ROUND_MATCHUPS,
+  describeStats,
+  formatViolations,
+  summarizeOutcomes,
+} from './duelCore';
+import type { DuelConfig } from './duelCore';
+import { runDuelParallel } from './duelParallel';
+
+function envNumber(name: string): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+/** 副数（默认 50 副 × 2 = 100 局） */
+const DEAL_COUNT = envNumber('MASTER_DUEL_DEALS') ?? 50;
+/** 并行 worker 线程数（默认 8；≤1 走主线程串行） */
+const WORKERS = envNumber('MASTER_DUEL_WORKERS') ?? 8;
+/** 新大师编码口径：1 = 哨兵（恰好 1 次 PASS → 全 -1）；缺省 = 满血（全 0） */
+const USE_SENTINEL = envNumber('MASTER_ENCODER_SENTINEL') === 1;
+/** 旧大师编码口径：1 = 哨兵（与权重训练口径一致）；缺省 = 跟随全局默认 */
+const OLD_USE_SENTINEL = envNumber('MASTER_OLD_ENCODER_SENTINEL') === 1;
+const NEW_MASTER_TIER = (process.env.MASTER_SEARCH_TIER ?? 'balanced') as DanZeroDepthTier;
+const NEW_MASTER_TRIGGER = (process.env.MASTER_SEARCH_TRIGGER ?? 'tactical') as DanZeroTriggerMode;
+
+/** 可选搜索参数覆盖（冒烟 / 可行性实验用；默认不覆盖，使用档位默认值） */
+const PARAM_OVERRIDES: Partial<DanZeroSearchParameters> = {};
+const budgetOverride = envNumber('MASTER_SEARCH_BUDGET_MS');
+const nodeBudgetOverride = envNumber('MASTER_SEARCH_NODE_BUDGET');
+const samplesOverride = envNumber('MASTER_SEARCH_SAMPLES');
+const depthOverride = envNumber('MASTER_SEARCH_DEPTH');
+if (budgetOverride !== undefined) PARAM_OVERRIDES.budgetMs = budgetOverride;
+if (nodeBudgetOverride !== undefined) PARAM_OVERRIDES.nodeBudget = nodeBudgetOverride;
+if (samplesOverride !== undefined) PARAM_OVERRIDES.samples = samplesOverride;
+if (depthOverride !== undefined) PARAM_OVERRIDES.depth = depthOverride;
+const HAS_PARAM_OVERRIDES = Object.keys(PARAM_OVERRIDES).length > 0;
+const NEW_MASTER_PARAMS: DanZeroSearchParameters | undefined = HAS_PARAM_OVERRIDES
+  ? { ...searchParametersForTier(NEW_MASTER_TIER), ...PARAM_OVERRIDES }
+  : undefined;
+
+describe('百局复式对决：合体新大师（DanZero+树搜索） VS 旧大师（纯 10ms DanZero）', () => {
+  it('输出胜率 / 95% CI / 平均每局净升级分 / 单步耗时 / 违规行为体检', async () => {
+    const config: DuelConfig = {
+      dealCount: DEAL_COUNT,
+      seedBase: DEAL_SEED_BASE,
+      newMasterTier: NEW_MASTER_TIER,
+      newMasterTrigger: NEW_MASTER_TRIGGER,
+      newMasterParams: NEW_MASTER_PARAMS,
+      newMasterUseMinusOneForPassOnly: USE_SENTINEL,
+      oldMasterUseMinusOneForPassOnly: OLD_USE_SENTINEL ? true : undefined,
+    };
+    const encoderLabel = USE_SENTINEL
+      ? '哨兵（恰好 1 次 PASS → 全 -1）'
+      : '满血（只 PASS 过 → 全 0）';
+    const oldEncoderLabel = OLD_USE_SENTINEL
+      ? '哨兵（恰好 1 次 PASS → 全 -1）'
+      : `全局默认（当前 ${getUseMinusOneForPassOnly() ? '哨兵' : '满血全 0'}）`;
+    console.log(
+      [
+        '【启动】百局复式对决',
+        `  对局规模：${config.dealCount} 副 × 2 对调座位 = ${config.dealCount * 2} 局`,
+        `  并行执行：worker 线程 ${WORKERS} 个（各局独立，结果与串行逐局一致）`,
+        `  新大师：tier=${NEW_MASTER_TIER} / trigger=${NEW_MASTER_TRIGGER} / 编码口径=${encoderLabel}${
+          HAS_PARAM_OVERRIDES ? ` / 参数覆盖=${JSON.stringify(PARAM_OVERRIDES)}` : ''
+        }`,
+        `  旧大师：DanZeroAgent（纯 argmax）/ 编码口径=${oldEncoderLabel}`,
+      ].join('\n'),
+    );
+
+    const startedAt = performance.now();
+    const outcomes = await runDuelParallel(config, WORKERS);
+    const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(1);
+    const { perRound, total, newViolations, oldViolations } = summarizeOutcomes(outcomes);
+
+    console.log(
+      [
+        '================ 百局复式对决：合体新大师 VS 旧大师 ================',
+        `配置：新大师 tier=${NEW_MASTER_TIER} / trigger=${NEW_MASTER_TRIGGER} / 编码口径=${encoderLabel}；${config.dealCount} 副 × 2 对调座位 = ${total.games} 局；并行 worker=${WORKERS}`,
+        ...ROUND_MATCHUPS.map((matchup, index) => describeStats(matchup.label, perRound[index])),
+        describeStats(`总计（${config.dealCount} 副 × 2 对调座位）`, total),
+        formatViolations(total.games, newViolations, oldViolations),
+        `全场墙钟耗时：${elapsedSec} s（${
+          WORKERS > 1 ? `${WORKERS} 个 worker 线程并行；单步耗时在并发下测得，仅作相对比较` : '主线程串行（worker=1）'
+        }）`,
+      ].join('\n'),
+    );
+
+    expect(total.games).toBe(config.dealCount * 2);
+    expect(total.newMaster.wins + total.oldMaster.wins).toBe(total.games);
+    expect(total.newMaster.decisionCalls).toBeGreaterThan(0);
+    expect(total.oldMaster.decisionCalls).toBeGreaterThan(0);
+  }, 1_800_000);
+});

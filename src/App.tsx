@@ -31,8 +31,9 @@ import {
   observeTributeChoice,
   returnCardOptions,
 } from './core/ai_v2/adapter';
-import { loadAIConfig } from './core/ai_v2/config';
+import { DEFAULT_AI_CONFIG, loadAIConfig } from './core/ai_v2/config';
 import type { AIConfig } from './core/ai_v2/config';
+import { Belief } from './core/ai_v2/belief';
 import { HeuristicAgent } from './core/ai_v2/decision';
 import {
   configForDifficulty,
@@ -43,6 +44,12 @@ import type { AiTier } from './core/ai_v2/difficulty';
 import type { Agent } from './core/ai_v2/types';
 import { DanZeroAgent } from './core/ai_danzero/DanZeroAgent';
 import { DanZeroModel } from './core/ai_danzero/DanZeroModel';
+import { decideSearchWithPool } from './core/ai_danzero/DanZeroSearchEngine';
+import type { DanZeroSearchResult } from './core/ai_danzero/DanZeroSearchEngine';
+import { WorkerPool } from './workers/WorkerPool';
+import { loadWeightBuffer } from './utils/modelCache';
+import { SearchBenchmarkPanel } from './components/SearchBenchmarkPanel';
+import type { BenchmarkRunConfig } from './components/SearchBenchmarkPanel';
 import tunedRaw from './core/ai_v2/tunedParams.json?raw';
 import type { TributeChoiceStrategies } from './core/TributeManager';
 import { GameBoard } from './components/GameBoard';
@@ -444,6 +451,35 @@ export default function App() {
 
   const round = game?.round ?? null;
   const level: Level = game?.level ?? '2';
+
+  /**
+   * 测速与性能体检：对「当前局面（以南家视角观测）」跑一遍 DanZeroSearchEngine。
+   * 独立入口，不改变现行 AI 决策路径；权重优先走 IndexedDB 缓存，WorkerPool 跨核分发。
+   */
+  const runBenchmark = async (config: BenchmarkRunConfig): Promise<DanZeroSearchResult | null> => {
+    const latest = gameRef.current;
+    if (!latest || !latest.round || latest.round.isFinished) return null;
+    const obs = observeRound(latest.round, HUMAN_SEAT);
+    const belief = new Belief(DEFAULT_AI_CONFIG).update(obs);
+    const buffer = await loadWeightBuffer(DANZERO_MODEL_URL);
+    const model = new DanZeroModel(buffer);
+    const pool = new WorkerPool(buffer, config.cores);
+    try {
+      return await decideSearchWithPool(
+        obs,
+        belief,
+        model,
+        config.tier,
+        config.triggerMode,
+        pool,
+        {},
+      );
+    } finally {
+      pool.dispose();
+    }
+  };
+
+  const benchmarkPanel = <SearchBenchmarkPanel onRun={runBenchmark} />;
   /** 进贡 / 还贡展示期间锁定操作，展示结束后才正式进入首轮出牌 */
   const humanTurn =
     round !== null && !round.isFinished && round.currentTurn === HUMAN_SEAT && ceremony === null;
@@ -1034,6 +1070,7 @@ export default function App() {
             ? 'DanZero 权重加载中…（暂由困难级 AI 代打，就绪后自动接管）'
             : null
         }
+        benchmark={benchmarkPanel}
         planCount={planCount}
         onPlanCountChange={handlePlanCountChange}
         smartSelect={smartSelectOn}

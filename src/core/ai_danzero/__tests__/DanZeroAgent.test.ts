@@ -233,7 +233,7 @@ describe('DanZeroAgent 决策接口', () => {
     expect(agent.chooseTribute(tributeObs, tributeOptions).id).toBe(expectedTribute.id);
   });
 
-  it('编码修正回归：打 A（南北打 A / 东西打 2）西领出 223344 → 北 PASS → 东不炸队友（Q(PASS) > Q(♥34567 同花顺)）', () => {
+  it('编码口径回归：打 A（南北打 A / 东西打 2）西领出 223344 → 北 PASS → 东家决策随「只 PASS 哨兵」口径变化', () => {
     const west = cards('S2', 'C2', 'S3', 'C3', 'S4', 'C4', 'H9', 'H10');
     const north = cards('S5', 'S6', 'C7', 'D8');
     const east = cards('H3', 'H4', 'H5', 'H6', 'H7', 'S9');
@@ -263,16 +263,23 @@ describe('DanZeroAgent 决策接口', () => {
       east.slice(0, 5).map((card) => card.id).sort(),
     );
 
-    const state = encodeState(observation);
-    const qValues = MODEL.predictBatchWithSharedState(state, [
-      encodeAction(legal.combos[0]),
-      encodeAction('pass'),
-    ]);
-    // 修正后：Q(PASS) 严格高于 Q(♥34567 同花顺)，东家不再炸队友
-    expect(qValues[1]).toBeGreaterThan(qValues[0]);
+    const actionVectors = [encodeAction(legal.combos[0]), encodeAction('pass')];
 
-    const agent = new DanZeroAgent({ model: MODEL });
-    expect(agent.chooseAction(observation, legal.combos, legal.canPass)).toBe('pass');
+    // 满血口径（当前默认，只 PASS 记全 0）：Q(♥34567 同花顺) > Q(PASS)
+    // → 纯单步 DanZero 会以同花顺压队友（已知取舍：全 0 口径整体胜率更高，队友协同由合体树搜索修正）。
+    const defaultQs = MODEL.predictBatchWithSharedState(encodeState(observation), actionVectors);
+    expect(defaultQs[0]).toBeGreaterThan(defaultQs[1]);
+    const defaultAgent = new DanZeroAgent({ model: MODEL });
+    expect(defaultAgent.chooseAction(observation, legal.combos, legal.canPass)).not.toBe('pass');
+
+    // 哨兵口径（useMinusOneForPassOnly: true）：Q(PASS) > Q(同花顺) → 东家不炸队友
+    const sentinelQs = MODEL.predictBatchWithSharedState(
+      encodeState(observation, undefined, { useMinusOneForPassOnly: true }),
+      actionVectors,
+    );
+    expect(sentinelQs[1]).toBeGreaterThan(sentinelQs[0]);
+    const sentinelAgent = new DanZeroAgent({ model: MODEL, useMinusOneForPassOnly: true });
+    expect(sentinelAgent.chooseAction(observation, legal.combos, legal.canPass)).toBe('pass');
   });
 
   it('整局冒烟：4 个 DanZeroAgent 完整打完一局（决策全部合法、正常结算升级）', () => {
