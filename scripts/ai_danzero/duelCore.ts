@@ -360,26 +360,44 @@ export function collectViolations(
 
 export interface DuelAssets {
   readonly model: DanZeroModel;
+  /** Phase 8：旧大师臂专用模型（MASTER_DUEL_OLD_WEIGHTS；缺省 = 与 model 相同） */
+  readonly oldModel?: DanZeroModel;
   /** 双方共用的 ai_v2 困难档配置（进还贡 / 回退 / Belief 参数） */
   readonly duelConfig: AIConfig;
+}
+
+/** 旧大师臂模型（缺省同新大师臂模型） */
+function oldArmModel(assets: DuelAssets): DanZeroModel {
+  return assets.oldModel ?? assets.model;
+}
+
+function loadModelFrom(path: string, useWasm: boolean): DanZeroModel {
+  const bytes = readFileSync(path);
+  // Phase 6/7 基准加速：MASTER_DUEL_WASM=1 → 走 WASM SIMD 内核（缺省仍为 js，历史结果不变）
+  if (useWasm) {
+    const kernelBytes = readFileSync(resolve(process.cwd(), 'src/core/ai_danzero/wasm/danzero_kernel.wasm'));
+    const kernel = DanZeroWasmKernel.tryInstantiate(kernelBytes, bytes);
+    if (kernel) return new DanZeroModel(bytes, { backend: 'wasm', wasmKernel: kernel });
+  }
+  return new DanZeroModel(bytes);
+}
+
+function weightsPathFromEnv(name: string): string {
+  const raw = process.env[name];
+  return raw && raw.trim() !== '' ? resolve(process.cwd(), raw) : WEIGHTS_PATH;
 }
 
 export function loadDuelAssets(): DuelAssets {
   const tunedBase = loadAIConfig(readFileSync(TUNED_JSON_PATH, 'utf8'));
   const duelConfig = configForDifficulty('hard', tunedBase) as AIConfig;
-  const bytes = readFileSync(WEIGHTS_PATH);
-  let model: DanZeroModel;
-  // Phase 6/7 基准加速：MASTER_DUEL_WASM=1 → 走 WASM SIMD 内核（缺省仍为 js，历史结果不变）
-  if (process.env.MASTER_DUEL_WASM === '1') {
-    const kernelBytes = readFileSync(resolve(process.cwd(), 'src/core/ai_danzero/wasm/danzero_kernel.wasm'));
-    const kernel = DanZeroWasmKernel.tryInstantiate(kernelBytes, bytes);
-    model = kernel
-      ? new DanZeroModel(bytes, { backend: 'wasm', wasmKernel: kernel })
-      : new DanZeroModel(bytes);
-  } else {
-    model = new DanZeroModel(bytes);
-  }
-  return { model, duelConfig };
+  const useWasm = process.env.MASTER_DUEL_WASM === '1';
+  // Phase 8：MASTER_DUEL_WEIGHTS = 新大师臂权重（低秩/量化重建）；MASTER_DUEL_OLD_WEIGHTS = 旧大师臂权重
+  // （缺省均为原版权重 → 历史结果不变）
+  const newPath = weightsPathFromEnv('MASTER_DUEL_WEIGHTS');
+  const oldPath = weightsPathFromEnv('MASTER_DUEL_OLD_WEIGHTS');
+  const model = loadModelFrom(newPath, useWasm);
+  const oldModel = oldPath === newPath ? undefined : loadModelFrom(oldPath, useWasm);
+  return { model, oldModel, duelConfig };
 }
 
 /** 全局动作序号计数器（用于给改判点定位 playHistory 下标） */
@@ -556,7 +574,7 @@ export function runDuelGame(
         // E4：第二臂 = DanZeroSearchAgent(forceQuick)（旧大师 + H6/H7）
         agent = timedSearchAgent(
           new DanZeroSearchAgent({
-            model: assets.model,
+            model: oldArmModel(assets),
             config: assets.duelConfig,
             tier: config.newMasterTier,
             triggerMode: config.newMasterTrigger,
@@ -572,7 +590,7 @@ export function runDuelGame(
       } else {
         agent = timedAgent(
           new DanZeroAgent({
-            model: assets.model,
+            model: oldArmModel(assets),
             config: assets.duelConfig,
             useMinusOneForPassOnly: qFlag,
             name: `old-master-${seat}`,
@@ -603,7 +621,7 @@ export function runDuelGame(
   const refereeEvery = Math.max(1, Math.trunc(config.refereeEveryNthDeal ?? 1));
   if (refereeMax > 0 && forks.length > 0 && dealIndex % refereeEvery === 0) {
     const ctx: RefereeContext = {
-      model: assets.model,
+      model: oldArmModel(assets),
       config: assets.duelConfig,
       armSeats: newSeats,
       useMinusOneForPassOnly: config.newMasterUseMinusOneForPassOnly,
