@@ -44,6 +44,7 @@ import { judgeFork, summarizeReferee } from './referee';
 import type { RefereeContext, RefereeFork, RefereeSummary } from './referee';
 import { wrapAgentWithQProbe } from './qProbe';
 import type { QProbeSink } from './qProbe';
+import { OracleSearchAgent } from './oracleAgent';
 
 export const DEAL_SEED_BASE = 20261221;
 export const TUNED_JSON_PATH = resolve(process.cwd(), 'src/core/ai_v2/tunedParams.json');
@@ -90,6 +91,13 @@ export interface DuelConfig {
   readonly newMasterForceQuick?: boolean;
   /** E4 消融：第二臂（东/西侧）改用 DanZeroSearchAgent(forceQuick) 而不是纯 DanZeroAgent */
   readonly oldMasterForceQuick?: boolean;
+  /** E5：第一臂改用 oracle 世界搜索（真实手牌单世界，无采样误差；只在基准侧） */
+  readonly oracle?: boolean;
+}
+
+/** 可被 timedSearchAgent 包裹的搜索 Agent（DanZeroSearchAgent / OracleSearchAgent 均满足） */
+export interface SearchAgentLike extends Agent {
+  readonly lastDecision: DanZeroSearchResult | null;
 }
 
 /** E2c：单局 Q 校准样本（可跨 worker 结构化克隆） */
@@ -379,7 +387,7 @@ export function timedAgent(agent: Agent, timer: SideTiming, seq?: ActionSeqCount
  * 包裹 DanZeroSearchAgent：计时 + 决策模式/搜索统计 + E2 探针 + 改判点记录（供 Referee 分叉）。
  */
 export function timedSearchAgent(
-  agent: DanZeroSearchAgent,
+  agent: SearchAgentLike,
   timer: SideTiming,
   modes: ModeCounter,
   options: {
@@ -486,21 +494,34 @@ export function runDuelGame(
         );
       } else {
         qFlag = config.newMasterUseMinusOneForPassOnly;
-        agent = timedSearchAgent(
-          new DanZeroSearchAgent({
-            model: assets.model,
-            config: assets.duelConfig,
-            tier: config.newMasterTier,
-            triggerMode: config.newMasterTrigger,
-            params: config.newMasterParams,
-            useMinusOneForPassOnly: qFlag,
-            forceQuick: config.newMasterForceQuick === true,
-            name: `new-master-${seat}`,
-          }),
-          newTimer,
-          newModes,
-          { seq, probe: probeCollector, forks },
-        );
+        const searchAgent: SearchAgentLike =
+          config.oracle === true
+            ? new OracleSearchAgent({
+                model: assets.model,
+                config: assets.duelConfig,
+                tier: config.newMasterTier,
+                triggerMode: config.newMasterTrigger,
+                params: config.newMasterParams,
+                useMinusOneForPassOnly: qFlag,
+                seat,
+                dealHands: deal.hands,
+                name: `oracle-${seat}`,
+              })
+            : new DanZeroSearchAgent({
+                model: assets.model,
+                config: assets.duelConfig,
+                tier: config.newMasterTier,
+                triggerMode: config.newMasterTrigger,
+                params: config.newMasterParams,
+                useMinusOneForPassOnly: qFlag,
+                forceQuick: config.newMasterForceQuick === true,
+                name: `new-master-${seat}`,
+              });
+        agent = timedSearchAgent(searchAgent, newTimer, newModes, {
+          seq,
+          probe: probeCollector,
+          forks,
+        });
       }
     } else {
       qFlag = oldVsOld
