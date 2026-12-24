@@ -180,14 +180,14 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
         rowBudget: 128,
-        // Phase 7 rollout 改判层（深算档：窗口与 balanced 一致，世界数/预算更高；未单独验收）
-        rolloutTotalCards: 30,
-        rolloutWorlds: 24,
+        // Phase 7 rollout 改判层（深算档 = 已验收的窗口 40 配置；2000 局净分 +0.222 [0.180,0.263]，wasm p95 1103ms）
+        rolloutTotalCards: 40,
+        rolloutWorlds: 16,
         rolloutCandidates: 3,
         rolloutMinWorlds: 16,
         rolloutMarginSE: 1.5,
         rolloutMaxActions: 250,
-        rolloutBudgetMs: 1600,
+        rolloutBudgetMs: 1800,
       };
   }
 }

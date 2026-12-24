@@ -34,15 +34,16 @@ function envNumber(name: string, fallback: number): number {
 
 const FIXTURES = envNumber('P7LAT_FIXTURES', 24);
 const REPEATS = envNumber('P7LAT_REPEATS', 3);
-/** rollout 层预算覆盖（ms）；缺省 = 档位默认（balanced 当前 1200） */
+/** rollout 层预算 / 窗口覆盖（缺省 = 档位默认）；P7LAT_WINDOW 同时作用于引擎参数与取样条件 */
 const BUDGET_ENV = envNumber('P7LAT_BUDGET', 0);
+const WINDOW_ENV = envNumber('P7LAT_WINDOW', 0);
 const PARAMS = {
   ...searchParametersForTier('balanced'),
+  ...(WINDOW_ENV > 0 ? { rolloutTotalCards: WINDOW_ENV } : {}),
   ...(BUDGET_ENV > 0 ? { rolloutBudgetMs: BUDGET_ENV } : {}),
 };
 const BUDGET = PARAMS.rolloutBudgetMs ?? 1200;
-/** 取样残局窗口：默认跟随档位 rolloutTotalCards（balanced 当前 30） */
-const SAMPLE_WINDOW = envNumber('P7LAT_WINDOW', PARAMS.rolloutTotalCards ?? 20);
+const SAMPLE_WINDOW = PARAMS.rolloutTotalCards ?? 30;
 const WEIGHTS_PATH = resolve(process.cwd(), 'public/models/danzero_weights.bin');
 const KERNEL_PATH = resolve(process.cwd(), 'src/core/ai_danzero/wasm/danzero_kernel.wasm');
 const WEIGHTS = readFileSync(WEIGHTS_PATH);
