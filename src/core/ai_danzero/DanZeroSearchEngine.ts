@@ -161,7 +161,9 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         rolloutMinWorlds: 16,
         rolloutMarginSE: 1.5,
         rolloutMaxActions: 200,
-        rolloutBudgetMs: 250,
+        // Phase 7 验收调参：250ms 时残局 rollout 经常跑不满 16 世界（极少提交）；700ms 提交率 10.4% 且
+        // C7 vs B 净升级分 +0.098 [+0.078,+0.117]（250ms 为 +0.067 [+0.051,+0.082]）
+        rolloutBudgetMs: 700,
       };
     case 'deep':
       return {
@@ -185,7 +187,7 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         rolloutMinWorlds: 16,
         rolloutMarginSE: 1.5,
         rolloutMaxActions: 250,
-        rolloutBudgetMs: 400,
+        rolloutBudgetMs: 900,
       };
   }
 }

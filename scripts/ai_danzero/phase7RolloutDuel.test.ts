@@ -35,6 +35,9 @@ const ROLLOUT_TOPK = envNumber('P7_TOPK', 3);
 const ROLLOUT_MARGIN = envNumber('P7_MARGIN', 1.5);
 const REFEREE_FORKS = envNumber('P7_REFEREE_FORKS', 2);
 const ROW_BUDGET_OVERRIDE = envNumber('P7_ROW_BUDGET', 64);
+/** Phase 7 rollout 层单步预算（ms）；缺省 = 档位默认（balanced=250） */
+const ROLLOUT_BUDGET_ENV = envNumber('P7_ROLLOUT_BUDGET', 0);
+const ROLLOUT_BUDGET = ROLLOUT_BUDGET_ENV > 0 ? ROLLOUT_BUDGET_ENV : undefined;
 
 const SEARCH_PARAMS: DanZeroSearchParameters = {
   ...searchParametersForTier('balanced'),
@@ -43,6 +46,7 @@ const SEARCH_PARAMS: DanZeroSearchParameters = {
   rolloutCandidates: ROLLOUT_TOPK,
   rolloutMinWorlds: ROLLOUT_WORLDS,
   rolloutMarginSE: ROLLOUT_MARGIN,
+  ...(ROLLOUT_BUDGET !== undefined ? { rolloutBudgetMs: ROLLOUT_BUDGET } : {}),
   rowBudget: ROW_BUDGET_OVERRIDE < 0 ? undefined : ROW_BUDGET_OVERRIDE,
 };
 
@@ -119,7 +123,8 @@ describe('Phase 7 — rollout 改判层（C7） vs 旧大师+H6/H7（B）', () =
       '================ Phase 7 rollout 改判层（C7） vs B（旧大师 + H6/H7） ================',
       `规模：${DEAL_COUNT} 副 × 2 = ${total.games} 局；worker=${WORKERS}；双方哨兵；` +
         `C7 参数：rolloutTotalCards=${ROLLOUT_TOTAL}, rolloutWorlds=${ROLLOUT_WORLDS}, rolloutCandidates=${ROLLOUT_TOPK}, ` +
-        `rolloutMinWorlds=${ROLLOUT_WORLDS}, rolloutMarginSE=${ROLLOUT_MARGIN}, rowBudget=${ROW_BUDGET_OVERRIDE < 0 ? 'off' : ROW_BUDGET_OVERRIDE}`,
+        `rolloutMinWorlds=${ROLLOUT_WORLDS}, rolloutMarginSE=${ROLLOUT_MARGIN}, ` +
+        `rolloutBudgetMs=${ROLLOUT_BUDGET ?? `${SEARCH_PARAMS.rolloutBudgetMs}(默认)`}, rowBudget=${ROW_BUDGET_OVERRIDE < 0 ? 'off' : ROW_BUDGET_OVERRIDE}`,
       `  C7 臂：胜 ${total.newMaster.wins} 局，胜率 ${pct(rate)}（95% 独立 CI [${pct(Math.max(0, rate - 1.96 * seRate))}, ${pct(Math.min(1, rate + 1.96 * seRate))}]），` +
         `每局净升级分 ${net.mean.toFixed(3)}（按副聚类 95% CI [${net.ciLow.toFixed(3)}, ${net.ciHigh.toFixed(3)}]）`,
       `  B 臂：胜 ${total.oldMaster.wins} 局，胜率 ${pct(total.oldMaster.wins / n)}，每局净升级分 ${(-net.mean).toFixed(3)}`,
