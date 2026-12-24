@@ -59,6 +59,15 @@ export interface DuelConfig {
   readonly newMasterUseMinusOneForPassOnly: boolean;
   /** 旧大师是否也用哨兵口径（缺省 undefined = 跟随全局开关；true = 与权重训练口径一致） */
   readonly oldMasterUseMinusOneForPassOnly?: boolean;
+  /**
+   * 可选：旧大师 vs 旧大师（两种编码口径），用于 D1 口径切换前的影响评估。
+   * 提供时两侧都使用 DanZeroAgent（纯 argmax），忽略 newMaster* 搜索字段；
+   * 南/北（相对座位 0/2）一侧用 firstUseMinusOneForPassOnly，东/西（1/3）一侧用 secondUseMinusOneForPassOnly。
+   */
+  readonly oldVsOld?: {
+    readonly firstUseMinusOneForPassOnly: boolean;
+    readonly secondUseMinusOneForPassOnly: boolean;
+  };
 }
 
 export interface SideTiming {
@@ -289,8 +298,21 @@ export function runDuelGame(
   const newTimer: SideTiming = { calls: 0, ms: 0 };
   const oldTimer: SideTiming = { calls: 0, ms: 0 };
   const newModes = emptyModes();
+  const oldVsOld = config.oldVsOld;
   const makeAgent = (seat: Seat): Agent => {
     if (newSeats.includes(seat)) {
+      if (oldVsOld) {
+        // D1 口径影响评估：两端都是旧大师（纯 argmax），只是编码口径不同
+        return timedAgent(
+          new DanZeroAgent({
+            model: assets.model,
+            config: assets.duelConfig,
+            useMinusOneForPassOnly: oldVsOld.firstUseMinusOneForPassOnly,
+            name: `old-first-${seat}`,
+          }),
+          newTimer,
+        );
+      }
       return timedSearchAgent(
         new DanZeroSearchAgent({
           model: assets.model,
@@ -309,7 +331,9 @@ export function runDuelGame(
       new DanZeroAgent({
         model: assets.model,
         config: assets.duelConfig,
-        useMinusOneForPassOnly: config.oldMasterUseMinusOneForPassOnly,
+        useMinusOneForPassOnly: oldVsOld
+          ? oldVsOld.secondUseMinusOneForPassOnly
+          : config.oldMasterUseMinusOneForPassOnly,
         name: `old-master-${seat}`,
       }),
       oldTimer,
@@ -412,7 +436,21 @@ export function avgDecisionMs(side: SideTotals): number {
   return side.decisionCalls === 0 ? 0 : side.decisionMs / side.decisionCalls;
 }
 
-export function describeStats(label: string, stats: MatchStats): string {
+export interface ArmLabels {
+  readonly first: string;
+  readonly second: string;
+}
+
+const DEFAULT_ARM_LABELS: ArmLabels = {
+  first: '新大师（DanZero+树搜索）',
+  second: '旧大师（纯 DanZero）',
+};
+
+export function describeStats(
+  label: string,
+  stats: MatchStats,
+  labels: ArmLabels = DEFAULT_ARM_LABELS,
+): string {
   const n = Math.max(1, stats.games);
   const newRate = stats.newMaster.wins / n;
   const oldRate = stats.oldMaster.wins / n;
@@ -423,29 +461,36 @@ export function describeStats(label: string, stats: MatchStats): string {
   const ratio = oldMs > 0 ? newMs / oldMs : 0;
   const totalDecisions = Math.max(1, stats.newMaster.decisionCalls);
   const { modes } = stats;
-  const fullShare = ((modes.full / totalDecisions) * 100).toFixed(1);
-  const fullWorlds = modes.full === 0 ? 0 : modes.fullWorlds / modes.full;
-  const fullNodes = modes.full === 0 ? 0 : modes.fullNodes / modes.full;
-  return [
+  const totalModes = modes.shortcut + modes.quick + modes.full;
+  const lines = [
     `【${label}】共 ${stats.games} 局`,
-    `  新大师（DanZero+树搜索）：胜 ${stats.newMaster.wins} 局，胜率 ${pct(newRate)}，95% CI [${pct(nLow)}, ${pct(nHigh)}]，平均每局净升级分 ${signed(stats.newMaster.netSum / n)}`,
-    `  旧大师（纯 DanZero）：    胜 ${stats.oldMaster.wins} 局，胜率 ${pct(oldRate)}，95% CI [${pct(oLow)}, ${pct(oHigh)}]，平均每局净升级分 ${signed(stats.oldMaster.netSum / n)}`,
-    `  单步决策平均耗时：新大师 ${newMs.toFixed(2)} ms（${stats.newMaster.decisionCalls} 步） vs 旧大师 ${oldMs.toFixed(2)} ms（${stats.oldMaster.decisionCalls} 步） → 新大师耗时是旧大师的 ${ratio.toFixed(2)}×`,
-    `  新大师决策模式：短路 ${modes.shortcut} / 单步直觉 ${modes.quick} / 跑满搜索 ${modes.full}（full 占 ${fullShare}%，full 平均采样世界 ${fullWorlds.toFixed(1)}、平均探索节点 ${fullNodes.toFixed(1)}）`,
-  ].join('\n');
+    `  ${labels.first}：胜 ${stats.newMaster.wins} 局，胜率 ${pct(newRate)}，95% CI [${pct(nLow)}, ${pct(nHigh)}]，平均每局净升级分 ${signed(stats.newMaster.netSum / n)}`,
+    `  ${labels.second}：胜 ${stats.oldMaster.wins} 局，胜率 ${pct(oldRate)}，95% CI [${pct(oLow)}, ${pct(oHigh)}]，平均每局净升级分 ${signed(stats.oldMaster.netSum / n)}`,
+    `  单步决策平均耗时：${labels.first} ${newMs.toFixed(2)} ms（${stats.newMaster.decisionCalls} 步） vs ${labels.second} ${oldMs.toFixed(2)} ms（${stats.oldMaster.decisionCalls} 步） → 前者是后者的 ${ratio.toFixed(2)}×`,
+  ];
+  if (totalModes > 0) {
+    const fullShare = ((modes.full / totalDecisions) * 100).toFixed(1);
+    const fullWorlds = modes.full === 0 ? 0 : modes.fullWorlds / modes.full;
+    const fullNodes = modes.full === 0 ? 0 : modes.fullNodes / modes.full;
+    lines.push(
+      `  新大师决策模式：短路 ${modes.shortcut} / 单步直觉 ${modes.quick} / 跑满搜索 ${modes.full}（full 占 ${fullShare}%，full 平均采样世界 ${fullWorlds.toFixed(1)}、平均探索节点 ${fullNodes.toFixed(1)}）`,
+    );
+  }
+  return lines.join('\n');
 }
 
 export function formatViolations(
   games: number,
   newMaster: ViolationCounts,
   oldMaster: ViolationCounts,
+  labels: ArmLabels = DEFAULT_ARM_LABELS,
 ): string {
   const denom = Math.max(1, games);
   const per100 = (count: number): string => ((count / denom) * 100).toFixed(1);
   const line = (label: string, pick: (v: ViolationCounts) => number): string => {
     const n = pick(newMaster);
     const o = pick(oldMaster);
-    return `  ${label}：新大师 ${n} 次（${per100(n)}/百局） vs 旧大师 ${o} 次（${per100(o)}/百局）`;
+    return `  ${label}：${labels.first} ${n} 次（${per100(n)}/百局） vs ${labels.second} ${o} 次（${per100(o)}/百局）`;
   };
   return [
     '【对局日志行为体检】阶段口径：开局 = 出牌前四家合计余牌 > 84（已出 < 24 张）；残局 = 合计 ≤ 30 或任一家 ≤ 10；其余为中期',
