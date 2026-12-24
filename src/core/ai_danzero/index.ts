@@ -50,6 +50,9 @@ export {
   setPlayedBlocksTraceSink,
   setUseMinusOneForPassOnly,
 } from './DanZeroEncoder';
+
+export { isRolloutWindow, totalCardsOf } from './DanZeroSearchEngine';
+export type { DanZeroRolloutStats } from './DanZeroSearchEngine';
 export type {
   DanZeroEncodeOptions,
   DanZeroFeatureBlock,

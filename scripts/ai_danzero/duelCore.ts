@@ -45,6 +45,7 @@ import type { RefereeContext, RefereeFork, RefereeSummary } from './referee';
 import { wrapAgentWithQProbe } from './qProbe';
 import type { QProbeSink } from './qProbe';
 import { OracleSearchAgent } from './oracleAgent';
+import { DanZeroWasmKernel } from '../../src/core/ai_danzero/wasm/kernel';
 
 export const DEAL_SEED_BASE = 20261221;
 export const TUNED_JSON_PATH = resolve(process.cwd(), 'src/core/ai_v2/tunedParams.json');
@@ -126,6 +127,8 @@ export interface ModeCounter {
 interface GameProbeCollector {
   fullDecisions: number;
   overridden: number;
+  rolloutDecisions: number;
+  rolloutCommitted: number;
   terminalDecisions: number;
   terminalLeaves: number;
   maxPlyMax: number;
@@ -143,6 +146,8 @@ function newProbeCollector(): GameProbeCollector {
   return {
     fullDecisions: 0,
     overridden: 0,
+    rolloutDecisions: 0,
+    rolloutCommitted: 0,
     terminalDecisions: 0,
     terminalLeaves: 0,
     maxPlyMax: 0,
@@ -161,6 +166,9 @@ function newProbeCollector(): GameProbeCollector {
 export interface ProbeGameData {
   readonly fullDecisions: number;
   readonly overridden: number;
+  /** Phase 7：rollout 层执行次数 / 其中提交改判次数（旧路径/未触发时缺省 0） */
+  readonly rolloutDecisions?: number;
+  readonly rolloutCommitted?: number;
   readonly terminalDecisions: number;
   readonly terminalLeaves: number;
   readonly maxPlyMax: number;
@@ -202,12 +210,18 @@ function collectSearchProbe(collector: GameProbeCollector, decision: DanZeroSear
   collector.oppParts.push(stats.leafQBySide?.opp ?? emptyQStats());
   collector.fullDecisions += 1;
   if (stats.changedFromNnTop1) collector.overridden += 1;
+  if (stats.rollout) {
+    collector.rolloutDecisions += 1;
+    if (stats.rollout.committed) collector.rolloutCommitted += 1;
+  }
 }
 
 function finalizeProbe(collector: GameProbeCollector): ProbeGameData {
   return {
     fullDecisions: collector.fullDecisions,
     overridden: collector.overridden,
+    rolloutDecisions: collector.rolloutDecisions,
+    rolloutCommitted: collector.rolloutCommitted,
     terminalDecisions: collector.terminalDecisions,
     terminalLeaves: collector.terminalLeaves,
     maxPlyMax: collector.maxPlyMax,
@@ -353,7 +367,18 @@ export interface DuelAssets {
 export function loadDuelAssets(): DuelAssets {
   const tunedBase = loadAIConfig(readFileSync(TUNED_JSON_PATH, 'utf8'));
   const duelConfig = configForDifficulty('hard', tunedBase) as AIConfig;
-  const model = new DanZeroModel(readFileSync(WEIGHTS_PATH));
+  const bytes = readFileSync(WEIGHTS_PATH);
+  let model: DanZeroModel;
+  // Phase 6/7 基准加速：MASTER_DUEL_WASM=1 → 走 WASM SIMD 内核（缺省仍为 js，历史结果不变）
+  if (process.env.MASTER_DUEL_WASM === '1') {
+    const kernelBytes = readFileSync(resolve(process.cwd(), 'src/core/ai_danzero/wasm/danzero_kernel.wasm'));
+    const kernel = DanZeroWasmKernel.tryInstantiate(kernelBytes, bytes);
+    model = kernel
+      ? new DanZeroModel(bytes, { backend: 'wasm', wasmKernel: kernel })
+      : new DanZeroModel(bytes);
+  } else {
+    model = new DanZeroModel(bytes);
+  }
   return { model, duelConfig };
 }
 
@@ -677,6 +702,10 @@ export interface ProbeSummary {
   readonly fullDecisions: number;
   readonly overridden: number;
   readonly overrideRate: number;
+  /** Phase 7：rollout 层执行次数 / 提交改判次数 / 提交率 */
+  readonly rolloutDecisions: number;
+  readonly rolloutCommitted: number;
+  readonly rolloutCommitRate: number;
   readonly terminalDecisions: number;
   readonly terminalDecisionRate: number;
   readonly terminalLeaves: number;
@@ -694,6 +723,8 @@ export interface ProbeSummary {
 function summarizeProbe(outcomes: readonly GameOutcome[]): ProbeSummary {
   let fullDecisions = 0;
   let overridden = 0;
+  let rolloutDecisions = 0;
+  let rolloutCommitted = 0;
   let terminalDecisions = 0;
   let terminalLeaves = 0;
   let maxPlyMax = 0;
@@ -710,6 +741,8 @@ function summarizeProbe(outcomes: readonly GameOutcome[]): ProbeSummary {
     if (!probe) continue;
     fullDecisions += probe.fullDecisions;
     overridden += probe.overridden;
+    rolloutDecisions += probe.rolloutDecisions ?? 0;
+    rolloutCommitted += probe.rolloutCommitted ?? 0;
     terminalDecisions += probe.terminalDecisions;
     terminalLeaves += probe.terminalLeaves;
     if (probe.maxPlyMax > maxPlyMax) maxPlyMax = probe.maxPlyMax;
@@ -726,6 +759,9 @@ function summarizeProbe(outcomes: readonly GameOutcome[]): ProbeSummary {
     fullDecisions,
     overridden,
     overrideRate: fullDecisions === 0 ? 0 : overridden / fullDecisions,
+    rolloutDecisions,
+    rolloutCommitted,
+    rolloutCommitRate: rolloutDecisions === 0 ? 0 : rolloutCommitted / rolloutDecisions,
     terminalDecisions,
     terminalDecisionRate: fullDecisions === 0 ? 0 : terminalDecisions / fullDecisions,
     terminalLeaves,

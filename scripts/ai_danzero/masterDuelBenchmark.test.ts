@@ -97,8 +97,13 @@ if (terminalWeightOverride !== undefined) {
 }
 const HAS_PARAM_OVERRIDES = Object.keys(PARAM_OVERRIDES).length > 0;
 const NEW_MASTER_PARAMS: DanZeroSearchParameters | undefined = HAS_PARAM_OVERRIDES
-  ? // 带 env 覆盖时保持 6.5 前确定性口径（关闭行预算），历史命令/基线可复现
-    { ...searchParametersForTier(NEW_MASTER_TIER), rowBudget: undefined, ...PARAM_OVERRIDES }
+  ? // 带 env 覆盖时保持 6.5 前确定性口径（关闭行预算与 rollout 层），历史命令/基线可复现
+    {
+      ...searchParametersForTier(NEW_MASTER_TIER),
+      rowBudget: undefined,
+      rolloutTotalCards: undefined,
+      ...PARAM_OVERRIDES,
+    }
   : undefined;
 
 describe('百局复式对决：合体新大师（DanZero+树搜索） VS 旧大师（纯 10ms DanZero）', () => {

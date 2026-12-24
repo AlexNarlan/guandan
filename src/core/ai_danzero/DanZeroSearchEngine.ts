@@ -94,6 +94,23 @@ export interface DanZeroSearchParameters {
    * undefined / ≤0 = 不启用（仅用 nodeBudget + budgetMs）。
    */
   readonly rowBudget?: number;
+  /**
+   * Phase 7：rollout 改判层（层 2）——触发窗口：四家总余牌 ≤ 该值。
+   * undefined / ≤0 = 关闭（走旧 minimax 路径）。v2 触发限制：只按总余牌，不用根节点 A 数。
+   */
+  readonly rolloutTotalCards?: number;
+  /** rollout 层采样世界数（上限；不足 minWorlds 时本层不启用） */
+  readonly rolloutWorlds?: number;
+  /** 参与 rollout 重排的 Top 根候选数（含 NN top1） */
+  readonly rolloutCandidates?: number;
+  /** 提交门槛：完整世界数 ≥ 该值（只提交完整世界） */
+  readonly rolloutMinWorlds?: number;
+  /** 提交门槛：mean(diff) > margin × SE(diff) */
+  readonly rolloutMarginSE?: number;
+  /** 单条 rollout 动作上限（防死循环） */
+  readonly rolloutMaxActions?: number;
+  /** rollout 层预算（毫秒；仅当未显式给 options.deadline 时生效） */
+  readonly rolloutBudgetMs?: number;
 }
 
 /**
@@ -137,6 +154,14 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
         rowBudget: 64,
+        // Phase 7 rollout 改判层（层 2）：残局（总余牌 ≤ 20）用真实升级分重排 Top 根候选
+        rolloutTotalCards: 20,
+        rolloutWorlds: 16,
+        rolloutCandidates: 3,
+        rolloutMinWorlds: 16,
+        rolloutMarginSE: 1.5,
+        rolloutMaxActions: 200,
+        rolloutBudgetMs: 250,
       };
     case 'deep':
       return {
@@ -153,6 +178,14 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
         rowBudget: 128,
+        // Phase 7 rollout 改判层（深算档窗口更宽）
+        rolloutTotalCards: 24,
+        rolloutWorlds: 24,
+        rolloutCandidates: 3,
+        rolloutMinWorlds: 16,
+        rolloutMarginSE: 1.5,
+        rolloutMaxActions: 250,
+        rolloutBudgetMs: 400,
       };
   }
 }
@@ -222,12 +255,34 @@ export function mergeQStats(...parts: readonly (QStats | undefined)[]): QStats {
   return { count, min, max, sum };
 }
 
+/** Phase 7：rollout 改判层统计（仅当 rollout 层实际执行时给出） */
+export interface DanZeroRolloutStats {
+  /** 完整完成（所有候选都在同一批世界跑完终局）的世界数 */
+  readonly worlds: number;
+  /** 参与重排的根候选数（index 0 = NN top1） */
+  readonly candidates: number;
+  /** 最终提交的候选下标（0 = 不改判，保持 NN top1） */
+  readonly chosenIndex: number;
+  /** 提交候选 − NN top1 的配对均值（真实升级分 ±1/2/3）；未改判为 0 */
+  readonly meanDiff: number;
+  /** 配对差的标准误（n<2 时记 0） */
+  readonly stdErr: number;
+  /** 各候选 rollout 均值（未完成候选记 0） */
+  readonly meanScores: readonly number[];
+  /** 是否满足提交门槛并改判 */
+  readonly committed: boolean;
+  /** 本层耗时（ms） */
+  readonly rolloutMs: number;
+}
+
 /** 统计 */
 export interface DanZeroSearchStats {
   /** 单手推演探索的节点总数（树递归入子树次数） */
   readonly exploredNodes: number;
-  /** Phase 6.5：NN 行数（Σ 每次批量前向的候选动作数；含根剪枝与单步直觉） */
+  /** Phase 6.5：NN 行数（含根剪枝与单步直觉、rollout 层） */
   readonly rowsUsed?: number;
+  /** Phase 7：rollout 改判层统计（仅当 rollout 层实际执行时给出） */
+  readonly rollout?: DanZeroRolloutStats;
   /** 采样世界数（成功评估采样数，≤ samples） */
   readonly sampledWorlds: number;
   /** 根候选数（NN 排序后的动作数） */
@@ -1171,6 +1226,237 @@ function selectBestCandidate(chunk: {
   return { bestIdx, meanScores };
 }
 
+// ---------------------------------------------------------------------------
+// Phase 7：rollout 改判层（层 2）——残局用「真实升级分」重排 Top 根候选
+// ---------------------------------------------------------------------------
+
+/** 四家总余牌（观察者视角：自己手牌 + 三家 handCounts） */
+export function totalCardsOf(observation: Observation): number {
+  return (
+    observation.hand.length +
+    observation.handCounts[1] +
+    observation.handCounts[2] +
+    observation.handCounts[3]
+  );
+}
+
+/** Phase 7 触发窗口：四家总余牌 ≤ params.rolloutTotalCards（只按总余牌，不用根节点 A 数） */
+export function isRolloutWindow(observation: Observation, params: DanZeroSearchParameters): boolean {
+  const limit = params.rolloutTotalCards;
+  if (limit === undefined || limit <= 0) return false;
+  return totalCardsOf(observation) <= limit;
+}
+
+interface RolloutLayerResult {
+  readonly action: Combo | 'pass';
+  readonly chosenKey: string;
+  readonly changed: boolean;
+  readonly nnTop1Key: string;
+  readonly stats: DanZeroRolloutStats;
+  /** rollout 期间的 NN 行数（Σ 批量前向的候选动作数） */
+  readonly rowsUsed: number;
+  readonly reason: string;
+}
+
+/**
+ * rollout 改判层（v2 Phase 7 层 2）：
+ * - 候选：NN top1 在前 + Top 根候选（≤ rolloutCandidates）；
+ * - 世界：取采样世界前 rolloutWorlds 个（不足 rolloutMinWorlds 时本层不启用 → 返回 null，回落旧 minimax）；
+ * - 每个候选在每个世界 rollout 到终局：四家各按 NN argmax 续打（真实升级分 ±1/2/3，非 Q 尺度）；
+ * - 只提交完整世界（任一候选在该世界未跑到终局 → 该世界整行丢弃）；
+ * - 提交门槛：完整世界 ≥ rolloutMinWorlds 且 mean(chosen − nnTop1) > rolloutMarginSE × SE；
+ *   不满足 → 不改判（保持 NN top1，层 1 保底）。
+ */
+function runRolloutLayer(
+  model: DanZeroModel,
+  observation: Observation,
+  worlds: readonly HiddenHands[],
+  rootInfo: RootCandidateInfo,
+  params: DanZeroSearchParameters,
+  options: DanZeroSearchOptions,
+): RolloutLayerResult | null {
+  const nnTop1 = rootInfo.nnTop1Action;
+  if (nnTop1 === null || rootInfo.actions.length === 0) return null;
+  const nnTop1Key = stableActionKey(nnTop1);
+  const topK = Math.max(2, Math.floor(params.rolloutCandidates ?? 3));
+  const candidates: (Combo | 'pass')[] = [nnTop1];
+  for (const action of rootInfo.actions) {
+    if (candidates.length >= topK) break;
+    if (stableActionKey(action) !== nnTop1Key) candidates.push(action);
+  }
+  if (candidates.length < 2) return null;
+  const minWorlds = Math.max(2, Math.floor(params.rolloutMinWorlds ?? 16));
+  const worldLimit = Math.max(1, Math.floor(params.rolloutWorlds ?? params.samples));
+  const rolloutWorlds = worlds.slice(0, Math.min(worlds.length, worldLimit));
+  if (rolloutWorlds.length < minWorlds) return null; // 世界不够 → 不启用本层
+  const maxActions = Math.max(16, Math.floor(params.rolloutMaxActions ?? 200));
+  const now = options.now ?? (() => performance.now());
+  const wallNow = options.wallNow ?? Date.now;
+  const startedAt = now();
+  const deadlineLocal =
+    options.deadline !== undefined
+      ? startedAt + Math.max(0, options.deadline - wallNow())
+      : startedAt + Math.max(1, params.rolloutBudgetMs ?? 250);
+  const encodeOptions = encodeOptionsOf(options);
+
+  let rowsUsed = 0;
+  let timeUp = false;
+  /** 一条 rollout：从当前 sim 状态各座位按 NN argmax 续打到终局；失败返回 null */
+  const rolloutToTerminal = (sim: GameSimulator, history: PlayRecord[]): number | null => {
+    let steps = 0;
+    while (!sim.isFinished) {
+      steps += 1;
+      if (steps > maxActions) return null;
+      if (now() > deadlineLocal) {
+        timeUp = true;
+        return null;
+      }
+      const enc = encodeMoverActions(sim, history, observation, null, now, encodeOptions);
+      if (enc === null) return null;
+      const qs = model.predictBatchWithSharedState(enc.state, enc.vectors);
+      rowsUsed += enc.vectors.length;
+      let best = 0;
+      for (let i = 1; i < qs.length; i += 1) {
+        if (qs[i] > qs[best]) best = i;
+      }
+      const action = enc.actions[best];
+      const acting = sim.turnSeat();
+      try {
+        sim.apply(action);
+      } catch {
+        return null;
+      }
+      history.push({
+        seat: acting,
+        combo: action === 'pass' ? null : action,
+        remaining: sim.handOf(acting).length,
+        leading: false,
+      });
+    }
+    return sim.terminalValue();
+  };
+
+  const sums = new Array<number>(candidates.length).fill(0);
+  const counts = new Array<number>(candidates.length).fill(0);
+  const worldRows: number[][] = [];
+  for (const world of rolloutWorlds) {
+    if (timeUp) break;
+    const sim = GameSimulator.fromObservation(observation, world);
+    const baseSnap = sim.snapshot();
+    const baseHistoryLength = observation.playHistory.length;
+    const history = [...observation.playHistory];
+    const values: (number | null)[] = [];
+    for (let ci = 0; ci < candidates.length; ci += 1) {
+      sim.restore(baseSnap);
+      history.length = baseHistoryLength;
+      const candidate = candidates[ci];
+      try {
+        sim.apply(candidate);
+      } catch {
+        values.push(null);
+        continue;
+      }
+      history.push({
+        seat: 0,
+        combo: candidate === 'pass' ? null : candidate,
+        remaining: sim.handOf(0).length,
+        leading: false,
+      });
+      values.push(rolloutToTerminal(sim, history));
+      if (timeUp) break;
+    }
+    if (values.length !== candidates.length || values.some((v) => v === null)) continue; // 只提交完整世界
+    const row = values as number[];
+    for (let ci = 0; ci < row.length; ci += 1) {
+      sums[ci] += row[ci];
+      counts[ci] += 1;
+    }
+    worldRows.push(row);
+  }
+
+  const n = counts[0] ?? 0;
+  const means = sums.map((sum, ci) => (counts[ci] > 0 ? sum / counts[ci] : 0));
+  let bestIdx = 0;
+  let bestMean = means[0];
+  for (let ci = 1; ci < means.length; ci += 1) {
+    if (counts[ci] > 0 && means[ci] > bestMean + 1e-9) {
+      bestIdx = ci;
+      bestMean = means[ci];
+    }
+  }
+  let meanDiff = 0;
+  let stdErr = 0;
+  if (bestIdx !== 0 && n > 0) {
+    let sum = 0;
+    let sumSq = 0;
+    for (const row of worldRows) {
+      const d = row[bestIdx] - row[0];
+      sum += d;
+      sumSq += d * d;
+    }
+    meanDiff = sum / n;
+    if (n > 1) {
+      const variance = Math.max(0, (sumSq - (sum * sum) / n) / (n - 1));
+      stdErr = Math.sqrt(variance / n);
+    }
+  }
+  const marginSE = params.rolloutMarginSE ?? 1.5;
+  const committed =
+    n >= minWorlds &&
+    bestIdx !== 0 &&
+    (n > 1 ? meanDiff > marginSE * stdErr : meanDiff > 0);
+  const chosenIndex = committed ? bestIdx : 0;
+  const chosen = candidates[chosenIndex];
+  const chosenKey = stableActionKey(chosen);
+  const rolloutMs = now() - startedAt;
+  const stats: DanZeroRolloutStats = {
+    worlds: n,
+    candidates: candidates.length,
+    chosenIndex,
+    meanDiff,
+    stdErr,
+    meanScores: means,
+    committed,
+    rolloutMs,
+  };
+  const reason = committed
+    ? `danzero-rollout: 改判 选中 ${actionLabel(chosen)} diff=${meanDiff.toFixed(3)} se=${stdErr.toFixed(3)} worlds=${n}`
+    : `danzero-rollout: 不改判（保持 NN top1 ${actionLabel(chosen)}） worlds=${n}/${minWorlds} best=${bestIdx} diff=${meanDiff.toFixed(3)} se=${stdErr.toFixed(3)}`;
+  return {
+    action: chosen,
+    chosenKey,
+    changed: committed,
+    nnTop1Key,
+    stats,
+    rowsUsed,
+    reason,
+  };
+}
+
+/** 把 rollout 层结果拼成 DanZeroSearchStats（含探针/裁判兼容字段） */
+function rolloutStatsOf(
+  rootInfo: RootCandidateInfo,
+  rollout: RolloutLayerResult,
+): DanZeroSearchStats {
+  const completed = new Array<number>(rollout.stats.candidates).fill(rollout.stats.worlds);
+  return {
+    exploredNodes: 0,
+    sampledWorlds: rollout.stats.worlds,
+    rootCandidates: rollout.stats.candidates,
+    candidateCounts: completed,
+    candidateTerminalWorlds: completed,
+    terminalLeaves: rollout.stats.worlds * rollout.stats.candidates,
+    maxPly: 0,
+    qStats: rootInfo.qStats,
+    rowsUsed: rootInfo.qStats.count + rollout.rowsUsed,
+    nnTop1Key: rootInfo.nnTop1Key,
+    nnTop1Action: rootInfo.nnTop1Action,
+    chosenKey: rollout.chosenKey,
+    changedFromNnTop1: rollout.changed,
+    rollout: rollout.stats,
+  };
+}
+
 /** 树搜索：采样 K 世界 → 根候选 → 整批世界评估汇总，返回选中动作 + 均值 + 耗时 + 统计 */
 function runFullSearch(
   model: DanZeroModel,
@@ -1220,6 +1506,19 @@ function runFullSearch(
         rootCandidates: 0,
       },
     };
+  }
+  // Phase 7：残局窗口 → rollout 改判层（层 2，真实升级分重排 Top 根候选；不跑 minimax）
+  if (isRolloutWindow(observation, params)) {
+    const rollout = runRolloutLayer(model, observation, worlds, rootInfo, params, options);
+    if (rollout !== null) {
+      return {
+        action: rollout.action,
+        reason: rollout.reason,
+        candidateMeanScores: rollout.stats.meanScores,
+        timing: emptyTiming(),
+        stats: rolloutStatsOf(rootInfo, rollout),
+      };
+    }
   }
   const chunk = evaluateSearchChunk(model, observation, worlds, rootActions, params, options);
   const n = chunk.sums.length;
@@ -1329,7 +1628,8 @@ function preSearch(
     safeCombos.length > 0 ? safeCombos : legalInfo.combos,
     legalInfo.canPass,
   );
-  let shouldDeep = !forceQuick && triggerMode === 'always';
+  // Phase 7：残局 rollout 窗口内（且非 forceQuick）直接进入深搜路径（由 rollout 层处理，不浪费单步直觉 Q 批量）
+  let shouldDeep = !forceQuick && (triggerMode === 'always' || isRolloutWindow(observation, params));
   let scores: Float32Array | null = null;
   if (!shouldDeep) {
     // 战术触发判定与单步直觉共用同一份 Q：只做一次批量前向
@@ -1500,6 +1800,22 @@ export async function decideSearchWithPool(
       { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
       [],
     );
+  }
+  // Phase 7：残局窗口 → rollout 改判层（层 2；主线程单线程执行，不占用 WorkerPool）
+  if (isRolloutWindow(observation, params)) {
+    const rollout = runRolloutLayer(model, observation, worlds, rootInfo, params, options);
+    if (rollout !== null) {
+      return assembleFull(
+        emptyTiming(),
+        now() - start,
+        triggerMode,
+        tier,
+        rollout.action,
+        rollout.reason,
+        rolloutStatsOf(rootInfo, rollout),
+        rollout.stats.meanScores,
+      );
+    }
   }
   const job = { model, observation, rootActions, worlds, params, options };
   const chunk = pool

@@ -41,6 +41,7 @@ const CORE_LADDER = [1, 2, 4] as const;
 const DEEP_DEFAULT_PARAMS: DanZeroSearchParameters = {
   ...searchParametersForTier('deep'),
   rowBudget: undefined,
+  rolloutTotalCards: undefined,
 };
 
 /** 固定工作量深搜：K=16 世界 × D=3 × Top3，预算放开到不会截断（四核工作量完全相同） */
@@ -52,8 +53,9 @@ const FIXED_WORK_PARAMS: DanZeroSearchParameters = {
   endgame: false,
   nodeBudget: 1_000_000,
   budgetMs: 1_000_000,
-  // 保持原「固定工作量深搜」口径（不叠加 6.5 行预算）：四核工作量完全相同
+  // 保持原「固定工作量深搜」口径（不叠加 6.5 行预算 / 7 rollout 层）：四核工作量完全相同
   rowBudget: undefined,
+  rolloutTotalCards: undefined,
 };
 
 interface CoreRun {

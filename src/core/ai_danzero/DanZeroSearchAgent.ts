@@ -20,7 +20,7 @@ import { Belief } from '../ai_v2/belief';
 import { HeuristicAgent } from '../ai_v2/decision';
 import type { Agent, AgentAction, Card, Combo, Observation } from '../ai_v2/types';
 import { DanZeroModel } from './DanZeroModel';
-import { decideSearch, decideSearchWithPool, searchParametersForTier } from './DanZeroSearchEngine';
+import { decideSearch, decideSearchWithPool, isRolloutWindow, searchParametersForTier } from './DanZeroSearchEngine';
 import type {
   DanZeroDepthTier,
   DanZeroSearchOptions,
@@ -161,7 +161,12 @@ export class DanZeroSearchAgent implements Agent {
     }
     this.belief.update(observation);
     const params = this.params ?? searchParametersForTier(this.tier);
-    const budgetMs = options.budgetMs ?? params.budgetMs;
+    // Phase 7：残局 rollout 窗口内用 rolloutBudgetMs 作为本步预算（否则用档位 budgetMs）
+    const budgetMs =
+      options.budgetMs ??
+      (isRolloutWindow(observation, params)
+        ? (params.rolloutBudgetMs ?? params.budgetMs)
+        : params.budgetMs);
     const deadline = options.deadline ?? Date.now() + Math.max(0, budgetMs);
     const searchOptions: DanZeroSearchOptions = {
       params: this.params,
