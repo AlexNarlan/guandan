@@ -13,7 +13,25 @@ export {
   DANZERO_TOTAL_FLOATS,
   DanZeroModel,
 } from './DanZeroModel';
-export type { DanZeroLayerSpec, DanZeroWeightSource } from './DanZeroModel';
+export type {
+  DanZeroLayerSpec,
+  DanZeroModelBackend,
+  DanZeroModelOptions,
+  DanZeroWeightSource,
+} from './DanZeroModel';
+
+export {
+  DanZeroWasmKernel,
+  KERNEL_ACTION_DIM,
+  KERNEL_INPUT_DIM,
+  KERNEL_STATE_DIM,
+  KERNEL_TOTAL_BYTES,
+  KERNEL_TOTAL_FLOATS,
+} from './wasm/kernel';
+export type {
+  DanZeroWasmKernelSource,
+  DanZeroWasmWeightSource,
+} from './wasm/kernel';
 
 export {
   DANZERO_BIG_JOKER_SLOT,

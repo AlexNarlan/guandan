@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "oxlint",
+    "build:wasm": "bash src/core/ai_danzero/wasm/build.sh",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -25,7 +25,15 @@
  *
  * 精度说明：内部用 float64 累加（JS number），最终以 Math.fround 归整为 float32 输出；
  * 与 Python/NumPy float32 参考前向的绝对误差在 1e-7 量级（远优于 1e-4 验收门槛）。
+ *
+ * 推理后端（Phase 6）：
+ * - `backend: 'js'`（默认）：本文件里的纯 TS 前向（float64 累加），行为与历史完全一致；
+ * - `backend: 'wasm'`：走 `wasm/danzero_kernel.wasm` 的 SIMD 内核（手写线性内存 ABI，无 wasm-bindgen），
+ *   需通过 `options.wasmKernel` 提供 `DanZeroWasmKernel` 实例；缺失/无效时**自动回退 js**。
+ *   两种后端的 Q 值绝对误差 < 1e-4（实测 ~1e-6）；仅在「JS top1−top2 Q 差 < 1e-4」时允许 argmax 翻序。
  */
+
+import type { DanZeroWasmKernel } from './wasm/kernel';
 
 /** 输入特征总维度：前 513 维局面状态 + 后 54 维候选动作编码 */
 export const DANZERO_INPUT_DIM = 567;
@@ -71,6 +79,17 @@ export const DANZERO_LAYER_SPECS: readonly DanZeroLayerSpec[] = Object.freeze([
 /** 权重输入：浏览器 ArrayBuffer，或 Node Buffer / TypedArray / DataView 等字节视图 */
 export type DanZeroWeightSource = ArrayBuffer | ArrayBufferView;
 
+/** 推理后端：'js'（纯 TS，默认）| 'wasm'（SIMD 内核；不可用时自动回退 js） */
+export type DanZeroModelBackend = 'js' | 'wasm';
+
+/** DanZeroModel 构造选项 */
+export interface DanZeroModelOptions {
+  /** 推理后端（默认 'js'） */
+  readonly backend?: DanZeroModelBackend;
+  /** wasm 内核实例（backend='wasm' 时使用；缺省或无效则回退 js） */
+  readonly wasmKernel?: DanZeroWasmKernel;
+}
+
 /** 隐藏层复数缓冲类型（float64 累加以保证精度） */
 type HiddenBuffer = Float64Array;
 
@@ -113,8 +132,12 @@ export class DanZeroModel {
   /** 复用的隐藏层缓冲，避免每次推理都分配 512 维数组（同步调用，不存在并发复用问题） */
   private readonly hiddenA: HiddenBuffer = new Float64Array(DANZERO_HIDDEN_DIM);
   private readonly hiddenB: HiddenBuffer = new Float64Array(DANZERO_HIDDEN_DIM);
+  /** wasm SIMD 内核（null = 使用纯 TS 前向） */
+  private wasmKernel: DanZeroWasmKernel | null = null;
+  /** 当前生效的后端（'wasm' 表示 predict / predictBatch 走 SIMD 内核） */
+  private activeBackend: DanZeroModelBackend = 'js';
 
-  constructor(source: DanZeroWeightSource) {
+  constructor(source: DanZeroWeightSource, options: DanZeroModelOptions = {}) {
     const weights = toFloat32Weights(source);
     const weightMatrices: Float32Array[] = [];
     const biasVectors: Float32Array[] = [];
@@ -125,19 +148,53 @@ export class DanZeroModel {
     }
     this.weightMatrices = weightMatrices;
     this.biasVectors = biasVectors;
+    if (options.backend === 'wasm') {
+      // 缺省/无效内核 → 自动回退 js（不抛错）
+      this.attachWasmKernel(options.wasmKernel ?? null);
+    }
   }
 
   /**
    * 从 URL 加载权重并构建模型（浏览器端 fetch；Node 环境可用 fs 读入后直接 new）。
-   * 失败或体积不符时抛错。
+   * 失败或体积不符时抛错。`options.backend='wasm'` 时配合 `options.wasmKernel` 使用。
    */
-  static async fromUrl(url: string): Promise<DanZeroModel> {
+  static async fromUrl(url: string, options: DanZeroModelOptions = {}): Promise<DanZeroModel> {
     const response = await fetch(url);
     if (!response.ok) {
       throw new Error(`DanZeroModel.fromUrl: 加载权重失败（HTTP ${response.status}，${url}）`);
     }
     const buffer = await response.arrayBuffer();
-    return new DanZeroModel(buffer);
+    return new DanZeroModel(buffer, options);
+  }
+
+  /** 当前生效的推理后端 */
+  get backend(): DanZeroModelBackend {
+    return this.activeBackend;
+  }
+
+  /**
+   * 挂载 / 卸载 wasm 内核（Phase 6）。
+   * - 传 `DanZeroWasmKernel` 且接口完整 → 切到 'wasm'；
+   * - 传 null 或无效对象 → 回退 'js'（不抛错）。
+   * @returns 实际生效的后端
+   */
+  attachWasmKernel(kernel: DanZeroWasmKernel | null): DanZeroModelBackend {
+    if (kernel === null || typeof kernel !== 'object') {
+      this.wasmKernel = null;
+      this.activeBackend = 'js';
+      return 'js';
+    }
+    const usable =
+      typeof kernel.predict === 'function' &&
+      typeof kernel.predictBatchWithSharedState === 'function';
+    if (!usable) {
+      this.wasmKernel = null;
+      this.activeBackend = 'js';
+      return 'js';
+    }
+    this.wasmKernel = kernel;
+    this.activeBackend = 'wasm';
+    return 'wasm';
   }
 
   /**
@@ -150,6 +207,7 @@ export class DanZeroModel {
         `DanZeroModel.predict: 输入特征维度必须为 ${DANZERO_INPUT_DIM}，实际为 ${input567.length}`,
       );
     }
+    if (this.wasmKernel !== null) return this.wasmKernel.predict(input567);
     this.applyTanhLayer(0, input567, this.hiddenA);
     return this.forwardTail(this.hiddenA);
   }
@@ -175,6 +233,10 @@ export class DanZeroModel {
       throw new Error(
         `DanZeroModel.predictBatchWithSharedState: 状态特征维度必须为 ${DANZERO_STATE_DIM}，实际为 ${state513.length}`,
       );
+    }
+    if (this.wasmKernel !== null) {
+      // wasm 后端：内核内部做同样的动作维度校验（错误信息一致）与空列表快速返回
+      return this.wasmKernel.predictBatchWithSharedState(state513, actions54);
     }
     const w0 = this.weightMatrices[0];
     const b0 = this.biasVectors[0];
