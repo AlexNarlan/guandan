@@ -130,7 +130,8 @@ describe('E2c Q 校准（旧大师自对弈）', () => {
       }
     }
     expect(outcomes.length).toBe(DEAL_COUNT * 2);
-    expect(maxQ.length).toBeGreaterThan(10000);
+    // 每局约 80–90 个决策；按规模断言样本数（冒烟 4 副也可通过）
+    expect(maxQ.length).toBeGreaterThan(DEAL_COUNT * 2 * 50);
 
     const winnerIdx: number[] = [];
     const loserIdx: number[] = [];
