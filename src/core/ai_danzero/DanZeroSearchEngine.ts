@@ -161,6 +161,50 @@ export interface DanZeroDecisionTiming {
   readonly totalMs: number;
 }
 
+/** Q 值统计（E2 插桩：min/max/mean 可跨块合并；count=0 时 min/max 为 NaN） */
+export interface QStats {
+  readonly count: number;
+  readonly min: number;
+  readonly max: number;
+  readonly sum: number;
+}
+
+export function emptyQStats(): QStats {
+  return { count: 0, min: Number.NaN, max: Number.NaN, sum: 0 };
+}
+
+export function qStatsOf(values: Float32Array | readonly number[]): QStats {
+  let count = 0;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let sum = 0;
+  for (let i = 0; i < values.length; i += 1) {
+    const value = values[i];
+    count += 1;
+    sum += value;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  if (count === 0) return emptyQStats();
+  return { count, min, max, sum };
+}
+
+export function mergeQStats(...parts: readonly (QStats | undefined)[]): QStats {
+  let count = 0;
+  let sum = 0;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const part of parts) {
+    if (!part || part.count === 0) continue;
+    count += part.count;
+    sum += part.sum;
+    if (part.min < min) min = part.min;
+    if (part.max > max) max = part.max;
+  }
+  if (count === 0) return emptyQStats();
+  return { count, min, max, sum };
+}
+
 /** 统计 */
 export interface DanZeroSearchStats {
   /** 单手推演探索的节点总数（树递归入子树次数） */
@@ -169,6 +213,36 @@ export interface DanZeroSearchStats {
   readonly sampledWorlds: number;
   /** 根候选数（NN 排序后的动作数） */
   readonly rootCandidates: number;
+  // ---- E2 插桩（仅观测，不参与决策；shortcut 下除 chosenKey 外可为空）----
+  /** 各根候选完成的“世界”数（与根候选对齐） */
+  readonly candidateCounts?: readonly number[];
+  /** 各根候选「在多少个世界里至少走到过一次终局」 */
+  readonly candidateTerminalWorlds?: readonly number[];
+  /** 终局返回（叶子/终局命中）总次数 */
+  readonly terminalLeaves?: number;
+  /** 搜索到达的最大步数（ply，根候选之后计） */
+  readonly maxPly?: number;
+  /** 本次决策所有 NN 批量前向的 Q 统计（含根剪枝 / 节点剪枝 / 叶子） */
+  readonly qStats?: QStats;
+  /** 叶子估值按行动方分组（mine=我方动作者 / opp=敌方动作者），记录叶子 max Q（原值，未翻号） */
+  readonly leafQBySide?: { readonly mine: QStats; readonly opp: QStats };
+  /** 根候选里 NN Q 最高者的稳定 key；null 表示不可用 */
+  readonly nnTop1Key?: string | null;
+  /** 根候选里 NN Q 最高者对应的动作对象（供基准侧改判裁判分叉用） */
+  readonly nnTop1Action?: Combo | 'pass' | null;
+  /** 实际选中动作的稳定 key */
+  readonly chosenKey?: string | null;
+  /** 是否改判（选中动作 ≠ NN top1）；仅在可判定时为 boolean */
+  readonly changedFromNnTop1?: boolean;
+}
+
+/** 动作的稳定 key（用于「改判」比较与探针记录；同引擎内一致） */
+export function stableActionKey(action: Combo | 'pass'): string {
+  if (action === 'pass') return 'pass';
+  return `${action.type}:${action.key}:${action.cards
+    .map((card) => card.id)
+    .sort()
+    .join(',')}`;
 }
 
 /** 搜索决策完整结果 */
@@ -409,8 +483,69 @@ function encodeMoverActions(
 }
 
 // ---------------------------------------------------------------------------
-// 搜索上下文
+// 搜索上下文（含 E2 插桩探针：仅观测，不参与任何决策）
 // ---------------------------------------------------------------------------
+
+interface QAccumulator {
+  count: number;
+  sum: number;
+  min: number;
+  max: number;
+}
+
+function newQAccumulator(): QAccumulator {
+  return { count: 0, sum: 0, min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY };
+}
+
+function accumulateQ(acc: QAccumulator, value: number): void {
+  acc.count += 1;
+  acc.sum += value;
+  if (value < acc.min) acc.min = value;
+  if (value > acc.max) acc.max = value;
+}
+
+function accumulatorToStats(acc: QAccumulator): QStats {
+  if (acc.count === 0) return emptyQStats();
+  return { count: acc.count, min: acc.min, max: acc.max, sum: acc.sum };
+}
+
+interface SearchProbe {
+  /** 所有 NN 批量前向的 Q（含根剪枝 / 节点剪枝 / 叶子批量） */
+  readonly q: QAccumulator;
+  /** 叶子 max Q 按行动方（我方 / 敌方）分组（原值，未翻号） */
+  readonly leafMine: QAccumulator;
+  readonly leafOpp: QAccumulator;
+  /** 终局返回次数（minimax 的 isFinished 与 leafValue 的 terminal 早退都计入） */
+  terminalLeaves: number;
+  /** 搜索到达的最大 ply（根候选之后计） */
+  maxPly: number;
+  /** 根候选里 NN Q 最高者的 key / 动作（仅根剪枝填写） */
+  nnTop1Key: string | null;
+  nnTop1Action: Combo | 'pass' | null;
+}
+
+function newProbe(): SearchProbe {
+  return {
+    q: newQAccumulator(),
+    leafMine: newQAccumulator(),
+    leafOpp: newQAccumulator(),
+    terminalLeaves: 0,
+    maxPly: 0,
+    nnTop1Key: null,
+    nnTop1Action: null,
+  };
+}
+
+function probeQStats(probe: SearchProbe): QStats {
+  return accumulatorToStats(probe.q);
+}
+
+function probeLeafQBySide(probe: SearchProbe): {
+  readonly mine: QStats;
+  readonly opp: QStats;
+} {
+  return { mine: accumulatorToStats(probe.leafMine), opp: accumulatorToStats(probe.leafOpp) };
+}
 
 interface SearchCtx {
   readonly model: DanZeroModel;
@@ -423,6 +558,8 @@ interface SearchCtx {
   readonly encodeOptions: DanZeroEncodeOptions | undefined;
   /** 仅供测试：关闭 alpha-beta 剪枝（校验剪枝等价性）；生产恒为 false */
   readonly disableAlphaBeta: boolean;
+  /** E2 插桩探针（仅观测） */
+  readonly probe: SearchProbe;
   /** 预算超限（墙钟 / 节点）后置 true，逐层快速上浮 */
   budgetExceeded: boolean;
   exploredNodes: number;
@@ -445,6 +582,7 @@ function makeCtx(
     timing: emptyTiming(),
     encodeOptions,
     disableAlphaBeta,
+    probe: newProbe(),
     budgetExceeded: false,
     exploredNodes: 0,
   };
@@ -457,7 +595,10 @@ function leafValue(
   ctx: SearchCtx,
 ): number {
   const terminal = sim.terminalValue();
-  if (terminal !== null) return terminal * ctx.params.terminalUpgradeWeight;
+  if (terminal !== null) {
+    ctx.probe.terminalLeaves += 1;
+    return terminal * ctx.params.terminalUpgradeWeight;
+  }
   const enc = encodeMoverActions(
     sim,
     playHistory,
@@ -472,8 +613,11 @@ function leafValue(
   ctx.timing.nnMs += ctx.now() - nnStart;
   let qMax = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < qs.length; i += 1) {
+    accumulateQ(ctx.probe.q, qs[i]);
     if (qs[i] > qMax) qMax = qs[i];
   }
+  if (enc.moverIsMine) accumulateQ(ctx.probe.leafMine, qMax);
+  else accumulateQ(ctx.probe.leafOpp, qMax);
   return enc.moverIsMine ? qMax : -qMax;
 }
 
@@ -503,6 +647,7 @@ function pruneByNN(
   const nnStart = ctx.now();
   const qs = ctx.model.predictBatchWithSharedState(enc.state, enc.vectors);
   ctx.timing.nnMs += ctx.now() - nnStart;
+  for (let i = 0; i < qs.length; i += 1) accumulateQ(ctx.probe.q, qs[i]);
   const mover = enc.mover;
   const myHandSize = sim.handOf(mover).length;
   const allowed = (action: Combo | 'pass'): boolean =>
@@ -515,23 +660,44 @@ function pruneByNN(
     .filter((i) => allowed(enc.actions[i]))
     .sort((a, b) => qs[b] - qs[a]);
   const keep: (Combo | 'pass')[] = [];
+  const keepQs = new Map<string, number>();
   const seen = new Set<string>();
-  const keyOf = (a: Combo | 'pass'): string =>
-    a === 'pass'
-      ? 'pass'
-      : `${a.type}:${a.key}:${a.cards.map((c) => c.id).sort().join(',')}`;
-  const add = (a: Combo | 'pass'): void => {
+  const keyOf = stableActionKey;
+  const add = (a: Combo | 'pass', q: number): void => {
     const k = keyOf(a);
     if (!seen.has(k)) {
       seen.add(k);
       keep.push(a);
+      keepQs.set(k, q);
     }
   };
   const limit = Math.max(1, Math.floor(ctx.params.topM));
-  if (retainFinishers) for (const finisher of finishers) add(finisher);
+  if (retainFinishers) {
+    for (const finisher of finishers) {
+      const qi = enc.actions.indexOf(finisher);
+      add(finisher, qi >= 0 ? qs[qi] : Number.NEGATIVE_INFINITY);
+    }
+  }
   for (const index of order) {
     if (keep.length >= limit) break;
-    add(enc.actions[index]);
+    add(enc.actions[index], qs[index]);
+  }
+  if (retainFinishers) {
+    // E2 插桩：记录「根候选里 NN Q 最高者」（用于改判率统计与裁判分叉）
+    let bestKey: string | null = null;
+    let bestAction: Combo | 'pass' | null = null;
+    let bestQ = Number.NEGATIVE_INFINITY;
+    for (const action of keep) {
+      const k = keyOf(action);
+      const q = keepQs.get(k) ?? Number.NEGATIVE_INFINITY;
+      if (bestAction === null || q > bestQ) {
+        bestQ = q;
+        bestKey = k;
+        bestAction = action;
+      }
+    }
+    ctx.probe.nnTop1Key = bestKey;
+    ctx.probe.nnTop1Action = bestAction;
   }
   return keep;
 }
@@ -544,14 +710,17 @@ function minimax(
   alpha: number,
   beta: number,
   ctx: SearchCtx,
+  ply = 0,
 ): number {
   ctx.exploredNodes += 1;
+  if (ply > ctx.probe.maxPly) ctx.probe.maxPly = ply;
   if (ctx.budgetExceeded) return leafValue(sim, playHistory, ctx);
   if (ctx.now() > ctx.deadline || ctx.exploredNodes >= ctx.params.nodeBudget) {
     ctx.budgetExceeded = true;
     return leafValue(sim, playHistory, ctx);
   }
   if (sim.isFinished) {
+    ctx.probe.terminalLeaves += 1;
     const terminal = sim.terminalValue();
     return terminal === null ? 0 : terminal * ctx.params.terminalUpgradeWeight;
   }
@@ -580,7 +749,7 @@ function minimax(
       remaining: sim.handOf(actingSeat).length,
       leading: false,
     });
-    const child = minimax(sim, playHistory, effectiveDepth - 1, alpha, beta, ctx);
+    const child = minimax(sim, playHistory, effectiveDepth - 1, alpha, beta, ctx, ply + 1);
     sim.restore(snap);
     playHistory.length = historyLen;
     if (ctx.budgetExceeded) return hasValue ? value : child;
@@ -713,17 +882,26 @@ function ensureRootPass(
   return pruned;
 }
 
+/** 根候选 + E2 探针（NN top1 / 根批量 Q 统计） */
+export interface RootCandidateInfo {
+  readonly actions: readonly (Combo | 'pass')[];
+  readonly nnTop1Key: string | null;
+  readonly nnTop1Action: Combo | 'pass' | null;
+  readonly qStats: QStats;
+}
+
 /**
  * 根候选：NN 剪枝 + H1 收尾恒留 + H6/H7 团队安全底线（禁炸在选 Top-M 之前生效）。
  * probeWorld 仅在根处确定动作者恒为 0（我队），实际编码仅依赖公开观测与手牌。
+ * 同时返回 NN top1（改判比较用）与根批量前向的 Q 统计（E2 插桩）。
  */
-export function rootCandidateActions(
+export function rootCandidateInfo(
   model: DanZeroModel,
   observation: Observation,
   probeWorld: HiddenHands,
   params: DanZeroSearchParameters,
   options: DanZeroSearchOptions,
-): readonly (Combo | 'pass')[] {
+): RootCandidateInfo {
   const now = options.now ?? (() => performance.now());
   const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options), options.disableAlphaBeta === true);
   const rootSim = GameSimulator.fromObservation(observation, probeWorld);
@@ -735,7 +913,23 @@ export function rootCandidateActions(
     return !isBombClass(action) || bombsAllowed;
   };
   const pruned = pruneByNN(rootSim, observation.playHistory, ctx, true, allowAction);
-  return ensureRootPass(observation, pruned);
+  return {
+    actions: ensureRootPass(observation, pruned),
+    nnTop1Key: ctx.probe.nnTop1Key,
+    nnTop1Action: ctx.probe.nnTop1Action,
+    qStats: probeQStats(ctx.probe),
+  };
+}
+
+/** 根候选动作（对外稳定入口；与 rootCandidateInfo().actions 相同） */
+export function rootCandidateActions(
+  model: DanZeroModel,
+  observation: Observation,
+  probeWorld: HiddenHands,
+  params: DanZeroSearchParameters,
+  options: DanZeroSearchOptions,
+): readonly (Combo | 'pass')[] {
+  return rootCandidateInfo(model, observation, probeWorld, params, options).actions;
 }
 
 /** 一批世界在根候选上的评估结果（供主线程汇总） */
@@ -747,6 +941,17 @@ export interface SearchChunkResult {
   readonly exploredNodes: number;
   readonly sampledWorlds: number;
   readonly timing: SearchTimingParts;
+  // ---- E2 插桩（仅观测，不参与决策；跨块合并见 WorkerPool.mergeChunkResults）----
+  /** 各根候选「在多少个世界里至少走到过一次终局」 */
+  readonly candidateTerminalWorlds: readonly number[];
+  /** 终局返回次数 */
+  readonly terminalLeaves: number;
+  /** 到达的最大 ply（根候选之后计） */
+  readonly maxPly: number;
+  /** 所有 NN 批量前向的 Q 统计 */
+  readonly qStats: QStats;
+  /** 叶子 max Q 按行动方分组 */
+  readonly leafQBySide: { readonly mine: QStats; readonly opp: QStats };
 }
 
 /**
@@ -771,6 +976,7 @@ export function evaluateSearchChunk(
   const n = rootActions.length;
   const sums = new Array<number>(n).fill(0);
   const counts = new Array<number>(n).fill(0);
+  const candidateTerminalWorlds = new Array<number>(n).fill(0);
   for (const world of worlds) {
     const sim = GameSimulator.fromObservation(observation, world);
     const history = [...observation.playHistory];
@@ -791,6 +997,7 @@ export function evaluateSearchChunk(
         remaining: sim.handOf(0).length,
         leading: false,
       });
+      const terminalBefore = ctx.probe.terminalLeaves;
       sums[ci] += minimax(
         sim,
         history,
@@ -799,6 +1006,7 @@ export function evaluateSearchChunk(
         Number.POSITIVE_INFINITY,
         ctx,
       );
+      if (ctx.probe.terminalLeaves > terminalBefore) candidateTerminalWorlds[ci] += 1;
       counts[ci] += 1;
     }
   }
@@ -808,6 +1016,11 @@ export function evaluateSearchChunk(
     exploredNodes: ctx.exploredNodes,
     sampledWorlds: worlds.length,
     timing: ctx.timing,
+    candidateTerminalWorlds,
+    terminalLeaves: ctx.probe.terminalLeaves,
+    maxPly: ctx.probe.maxPly,
+    qStats: probeQStats(ctx.probe),
+    leafQBySide: probeLeafQBySide(ctx.probe),
   };
 }
 
@@ -855,11 +1068,7 @@ function runFullSearch(
   readonly reason: string;
   readonly candidateMeanScores: readonly number[];
   readonly timing: SearchTimingParts;
-  readonly stats: {
-    readonly exploredNodes: number;
-    readonly sampledWorlds: number;
-    readonly rootCandidates: number;
-  };
+  readonly stats: DanZeroSearchStats;
 } {
   const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));
   const sampleTarget = Math.max(1, Math.floor(params.samples));
@@ -877,7 +1086,8 @@ function runFullSearch(
       stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
     };
   }
-  const rootActions = rootCandidateActions(model, observation, worlds[0], params, options);
+  const rootInfo = rootCandidateInfo(model, observation, worlds[0], params, options);
+  const rootActions = rootInfo.actions;
   if (rootActions.length === 0) {
     const fallback = legalFirst(observation);
     return {
@@ -895,6 +1105,7 @@ function runFullSearch(
   const chunk = evaluateSearchChunk(model, observation, worlds, rootActions, params, options);
   const n = chunk.sums.length;
   const { bestIdx, meanScores } = selectBestCandidate(chunk);
+  const chosenKey = stableActionKey(rootActions[bestIdx]);
   return {
     action: rootActions[bestIdx],
     reason: `danzero-search: 选中 ${actionLabel(rootActions[bestIdx])} value=${meanScores[bestIdx].toFixed(3)} worlds=${chunk.counts[bestIdx]}`,
@@ -904,6 +1115,16 @@ function runFullSearch(
       exploredNodes: chunk.exploredNodes,
       sampledWorlds: chunk.sampledWorlds,
       rootCandidates: n,
+      candidateCounts: chunk.counts,
+      candidateTerminalWorlds: chunk.candidateTerminalWorlds,
+      terminalLeaves: chunk.terminalLeaves,
+      maxPly: chunk.maxPly,
+      qStats: mergeQStats(rootInfo.qStats, chunk.qStats),
+      leafQBySide: chunk.leafQBySide,
+      nnTop1Key: rootInfo.nnTop1Key,
+      nnTop1Action: rootInfo.nnTop1Action,
+      chosenKey,
+      changedFromNnTop1: rootInfo.nnTop1Key !== null && chosenKey !== rootInfo.nnTop1Key,
     },
   };
 }
@@ -995,14 +1216,24 @@ function preSearch(
     shouldDeep = shouldTriggerDeepSearch(observation, params, closeQ);
   }
   if (!shouldDeep && scores !== null) {
+    const chosen = pickArgmax(safeCandidates, scores);
+    const chosenKey = stableActionKey(chosen);
     return {
-      action: pickArgmax(safeCandidates, scores),
+      action: chosen,
       reason: 'danzero-search: 战术触发未命中，10ms 单步直觉',
       mode: 'quick',
       triggerMode,
       depthTier: tier,
       timing: zeroTiming(now() - start),
-      stats: { exploredNodes: 0, sampledWorlds: 0, rootCandidates: 0 },
+      stats: {
+        exploredNodes: 0,
+        sampledWorlds: 0,
+        rootCandidates: 0,
+        qStats: qStatsOf(scores),
+        nnTop1Key: chosenKey,
+        chosenKey,
+        changedFromNnTop1: false,
+      },
     };
   }
   return null;
@@ -1124,7 +1355,8 @@ export async function decideSearchWithPool(
       [],
     );
   }
-  const rootActions = rootCandidateActions(model, observation, worlds[0], params, options);
+  const rootInfo = rootCandidateInfo(model, observation, worlds[0], params, options);
+  const rootActions = rootInfo.actions;
   if (rootActions.length === 0) {
     const fallback = legalFirst(observation);
     return assembleFull(
@@ -1144,6 +1376,7 @@ export async function decideSearchWithPool(
     : evaluateSearchChunk(model, observation, worlds, rootActions, params, options);
   const n = chunk.sums.length;
   const { bestIdx, meanScores } = selectBestCandidate(chunk);
+  const chosenKey = stableActionKey(rootActions[bestIdx]);
   return assembleFull(
     {
       actionEnumMs: chunk.timing.actionEnumMs,
@@ -1159,6 +1392,16 @@ export async function decideSearchWithPool(
       exploredNodes: chunk.exploredNodes,
       sampledWorlds: chunk.sampledWorlds,
       rootCandidates: n,
+      candidateCounts: chunk.counts,
+      candidateTerminalWorlds: chunk.candidateTerminalWorlds,
+      terminalLeaves: chunk.terminalLeaves,
+      maxPly: chunk.maxPly,
+      qStats: mergeQStats(rootInfo.qStats, chunk.qStats),
+      leafQBySide: chunk.leafQBySide,
+      nnTop1Key: rootInfo.nnTop1Key,
+      nnTop1Action: rootInfo.nnTop1Action,
+      chosenKey,
+      changedFromNnTop1: rootInfo.nnTop1Key !== null && chosenKey !== rootInfo.nnTop1Key,
     },
     meanScores,
   );

@@ -14,10 +14,15 @@
  */
 
 import { DanZeroModel } from '../core/ai_danzero/DanZeroModel';
-import { evaluateSearchChunk } from '../core/ai_danzero/DanZeroSearchEngine';
+import {
+  emptyQStats,
+  evaluateSearchChunk,
+  mergeQStats,
+} from '../core/ai_danzero/DanZeroSearchEngine';
 import type {
   DanZeroSearchOptions,
   DanZeroSearchParameters,
+  QStats,
 } from '../core/ai_danzero/DanZeroSearchEngine';
 import type { Combo, Observation } from '../core/ai_v2/types';
 import type { HiddenHands } from '../core/ai_v2/belief';
@@ -45,7 +50,7 @@ export interface WorkerPoolJob {
   readonly options: DanZeroSearchOptions;
 }
 
-/** 一块世界的评估结果（与 SearchChunkResult 的统计子集一致，含耗时切片） */
+/** 一块世界的评估结果（与 SearchChunkResult 的统计子集一致，含耗时切片；探针字段可选） */
 export interface DistributedChunkResult {
   readonly sums: readonly number[];
   readonly counts: readonly number[];
@@ -56,6 +61,12 @@ export interface DistributedChunkResult {
     readonly encodeMs: number;
     readonly nnMs: number;
   };
+  // ---- E2 插桩（可选；跨块合并见 mergeChunkResults）----
+  readonly candidateTerminalWorlds?: readonly number[];
+  readonly terminalLeaves?: number;
+  readonly maxPly?: number;
+  readonly qStats?: QStats;
+  readonly leafQBySide?: { readonly mine: QStats; readonly opp: QStats };
 }
 
 /** 块调度器：把一个世界子块交给某个执行源（真实 Worker 或注入的伪调度） */
@@ -103,6 +114,13 @@ export function mergeChunkResults(
   let exploredNodes = 0;
   let sampledWorlds = 0;
   const timing = { actionEnumMs: 0, encodeMs: 0, nnMs: 0 };
+  // E2 探针合并
+  const candidateTerminalWorlds = new Array<number>(len).fill(0);
+  let terminalLeaves = 0;
+  let maxPly = 0;
+  const qParts: QStats[] = [];
+  const mineParts: QStats[] = [];
+  const oppParts: QStats[] = [];
   for (const result of results) {
     exploredNodes += result.exploredNodes;
     sampledWorlds += result.sampledWorlds;
@@ -113,8 +131,37 @@ export function mergeChunkResults(
       sums[i] += result.sums[i];
       counts[i] += result.counts[i];
     }
+    const terminalWorlds = result.candidateTerminalWorlds;
+    if (terminalWorlds) {
+      for (let i = 0; i < len && i < terminalWorlds.length; i += 1) {
+        candidateTerminalWorlds[i] += terminalWorlds[i];
+      }
+    }
+    terminalLeaves += result.terminalLeaves ?? 0;
+    if ((result.maxPly ?? 0) > maxPly) maxPly = result.maxPly ?? 0;
+    if (result.qStats) qParts.push(result.qStats);
+    if (result.leafQBySide) {
+      mineParts.push(result.leafQBySide.mine);
+      oppParts.push(result.leafQBySide.opp);
+    }
   }
-  return { sums, counts, exploredNodes, sampledWorlds, timing };
+  const qStats = qParts.length > 0 ? mergeQStats(...qParts) : emptyQStats();
+  const leafQBySide =
+    mineParts.length > 0
+      ? { mine: mergeQStats(...mineParts), opp: mergeQStats(...oppParts) }
+      : { mine: emptyQStats(), opp: emptyQStats() };
+  return {
+    sums,
+    counts,
+    exploredNodes,
+    sampledWorlds,
+    timing,
+    candidateTerminalWorlds,
+    terminalLeaves,
+    maxPly,
+    qStats,
+    leafQBySide,
+  };
 }
 
 /**
@@ -205,6 +252,11 @@ export class WorkerPool {
           encodeMs: inline.timing.encodeMs,
           nnMs: inline.timing.nnMs,
         },
+        candidateTerminalWorlds: inline.candidateTerminalWorlds,
+        terminalLeaves: inline.terminalLeaves,
+        maxPly: inline.maxPly,
+        qStats: inline.qStats,
+        leafQBySide: inline.leafQBySide,
       };
     }
     await this.ensureReady();

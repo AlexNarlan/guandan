@@ -65,6 +65,15 @@ interface WorkerChunkResultMessage {
       readonly encodeMs: number;
       readonly nnMs: number;
     };
+    // E2 探针（与 DistributedChunkResult 一致）
+    readonly candidateTerminalWorlds?: readonly number[];
+    readonly terminalLeaves?: number;
+    readonly maxPly?: number;
+    readonly qStats?: import('../core/ai_danzero/DanZeroSearchEngine').QStats;
+    readonly leafQBySide?: {
+      readonly mine: import('../core/ai_danzero/DanZeroSearchEngine').QStats;
+      readonly opp: import('../core/ai_danzero/DanZeroSearchEngine').QStats;
+    };
   };
 }
 
@@ -112,6 +121,11 @@ scope.addEventListener('message', (event: MessageEvent) => {
           encodeMs: chunk.timing.encodeMs,
           nnMs: chunk.timing.nnMs,
         },
+        candidateTerminalWorlds: chunk.candidateTerminalWorlds,
+        terminalLeaves: chunk.terminalLeaves,
+        maxPly: chunk.maxPly,
+        qStats: chunk.qStats,
+        leafQBySide: chunk.leafQBySide,
       },
     };
     scope.postMessage(reply);

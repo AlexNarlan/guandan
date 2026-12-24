@@ -40,6 +40,8 @@ import {
   DEAL_SEED_BASE,
   ROUND_MATCHUPS,
   describeStats,
+  formatProbeSummary,
+  formatRefereeSummary,
   formatViolations,
   summarizeOutcomes,
 } from './duelCore';
@@ -66,6 +68,12 @@ const OLD_USE_SENTINEL =
   OLD_SENTINEL_ENV === undefined ? undefined : OLD_SENTINEL_ENV === 1;
 /** 1 = 旧大师（哨兵）vs 旧大师（全 0）的口径影响评估（D1 前置）；两侧都无搜索 */
 const OLD_VS_OLD = envNumber('MASTER_DUEL_OLD_VS_OLD') === 1;
+/** E2：是否收集搜索探针（默认开；0 = 关） */
+const COLLECT_PROBE = envNumber('MASTER_E2_PROBE') !== 0;
+/** E2：改判裁判每局最多样本数（缺省 0 = 关闭） */
+const REFEREE_MAX = envNumber('MASTER_REFEREE_MAX') ?? 0;
+/** E2：改判裁判每隔几副开一次（缺省 1 = 每副） */
+const REFEREE_EVERY = envNumber('MASTER_REFEREE_EVERY') ?? 1;
 const ARM_LABELS = OLD_VS_OLD
   ? { first: '旧大师·哨兵口径（南/北侧）', second: '旧大师·全0口径（东/西侧）' }
   : { first: '新大师（DanZero+树搜索）', second: '旧大师（纯 DanZero）' };
@@ -100,6 +108,9 @@ describe('百局复式对决：合体新大师（DanZero+树搜索） VS 旧大�
       oldVsOld: OLD_VS_OLD
         ? { firstUseMinusOneForPassOnly: true, secondUseMinusOneForPassOnly: false }
         : undefined,
+      collectProbe: COLLECT_PROBE,
+      refereeMaxPerGame: REFEREE_MAX,
+      refereeEveryNthDeal: REFEREE_EVERY,
     };
     const globalEncoderText = `跟随全局默认（当前 ${getUseMinusOneForPassOnly() ? '哨兵' : '满血 全 0'}）`;
     const encoderLabel =
@@ -136,7 +147,8 @@ describe('百局复式对决：合体新大师（DanZero+树搜索） VS 旧大�
     const startedAt = performance.now();
     const outcomes = await runDuelParallel(config, WORKERS);
     const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(1);
-    const { perRound, total, newViolations, oldViolations } = summarizeOutcomes(outcomes);
+    const { perRound, total, newViolations, oldViolations, probe, referee } =
+      summarizeOutcomes(outcomes);
 
     console.log(
       [
@@ -151,6 +163,8 @@ describe('百局复式对决：合体新大师（DanZero+树搜索） VS 旧大�
         ),
         describeStats(`总计（${config.dealCount} 副 × 2 对调座位）`, total, ARM_LABELS),
         formatViolations(total.games, newViolations, oldViolations, ARM_LABELS),
+        ...(OLD_VS_OLD ? [] : [formatProbeSummary(probe)]),
+        ...(OLD_VS_OLD ? [] : [formatRefereeSummary(referee)]),
         `全场墙钟耗时：${elapsedSec} s（${
           WORKERS > 1 ? `${WORKERS} 个 worker 线程并行；单步耗时在并发下测得，仅作相对比较` : '主线程串行（worker=1）'
         }）`,

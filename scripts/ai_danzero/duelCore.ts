@@ -13,10 +13,16 @@ import { resolve } from 'node:path';
 import { DanZeroAgent } from '../../src/core/ai_danzero/DanZeroAgent';
 import { DanZeroModel } from '../../src/core/ai_danzero/DanZeroModel';
 import { DanZeroSearchAgent } from '../../src/core/ai_danzero/DanZeroSearchAgent';
+import {
+  emptyQStats,
+  mergeQStats,
+} from '../../src/core/ai_danzero/DanZeroSearchEngine';
 import type {
   DanZeroDepthTier,
   DanZeroSearchParameters,
+  DanZeroSearchResult,
   DanZeroTriggerMode,
+  QStats,
 } from '../../src/core/ai_danzero/DanZeroSearchEngine';
 import { isBombClass } from '../../src/core/ai_v2/adapter';
 import { loadAIConfig } from '../../src/core/ai_v2/config';
@@ -34,6 +40,8 @@ import type {
 } from '../../src/core/ai_v2/types';
 import { makeDeals } from '../ai-v2/m6Tuner';
 import type { TuneDeal } from '../ai-v2/m6Tuner';
+import { judgeFork, summarizeReferee } from './referee';
+import type { RefereeContext, RefereeFork, RefereeSummary } from './referee';
 
 export const DEAL_SEED_BASE = 20261221;
 export const TUNED_JSON_PATH = resolve(process.cwd(), 'src/core/ai_v2/tunedParams.json');
@@ -68,6 +76,12 @@ export interface DuelConfig {
     readonly firstUseMinusOneForPassOnly: boolean;
     readonly secondUseMinusOneForPassOnly: boolean;
   };
+  /** E2 探针：是否收集搜索插桩（默认 true） */
+  readonly collectProbe?: boolean;
+  /** E2 改判裁判：每局最多裁判的改判点数（0 / 缺省 = 关闭） */
+  readonly refereeMaxPerGame?: number;
+  /** E2 改判裁判：每隔几副开一次（缺省 1 = 每副都开；>1 用于抽样控制成本） */
+  readonly refereeEveryNthDeal?: number;
 }
 
 export interface SideTiming {
@@ -82,6 +96,106 @@ export interface ModeCounter {
   full: number;
   fullWorlds: number;
   fullNodes: number;
+}
+
+/** E2 探针：单局收集器（可变；仅在基准侧使用，不跨 worker） */
+interface GameProbeCollector {
+  fullDecisions: number;
+  overridden: number;
+  terminalDecisions: number;
+  terminalLeaves: number;
+  maxPlyMax: number;
+  readonly qParts: QStats[];
+  readonly mineParts: QStats[];
+  readonly oppParts: QStats[];
+  readonly candMin: number[];
+  readonly candMax: number[];
+  readonly candMean: number[];
+  readonly terminalWorlds: number[];
+  readonly maxPly: number[];
+}
+
+function newProbeCollector(): GameProbeCollector {
+  return {
+    fullDecisions: 0,
+    overridden: 0,
+    terminalDecisions: 0,
+    terminalLeaves: 0,
+    maxPlyMax: 0,
+    qParts: [],
+    mineParts: [],
+    oppParts: [],
+    candMin: [],
+    candMax: [],
+    candMean: [],
+    terminalWorlds: [],
+    maxPly: [],
+  };
+}
+
+/** E2 探针：单局结果（可跨 worker 结构化克隆） */
+export interface ProbeGameData {
+  readonly fullDecisions: number;
+  readonly overridden: number;
+  readonly terminalDecisions: number;
+  readonly terminalLeaves: number;
+  readonly maxPlyMax: number;
+  readonly qStats: QStats;
+  readonly leafMine: QStats;
+  readonly leafOpp: QStats;
+  readonly candMin: readonly number[];
+  readonly candMax: readonly number[];
+  readonly candMean: readonly number[];
+  readonly terminalWorlds: readonly number[];
+  readonly maxPly: readonly number[];
+}
+
+function collectSearchProbe(collector: GameProbeCollector, decision: DanZeroSearchResult): void {
+  const stats = decision.stats;
+  const counts = stats.candidateCounts;
+  if (!counts || counts.length === 0) return;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let sum = 0;
+  for (const value of counts) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+    sum += value;
+  }
+  collector.candMin.push(min);
+  collector.candMax.push(max);
+  collector.candMean.push(sum / counts.length);
+  let terminalWorlds = 0;
+  for (const value of stats.candidateTerminalWorlds ?? []) terminalWorlds += value;
+  collector.terminalWorlds.push(terminalWorlds);
+  if (terminalWorlds > 0) collector.terminalDecisions += 1;
+  collector.terminalLeaves += stats.terminalLeaves ?? 0;
+  const ply = stats.maxPly ?? 0;
+  collector.maxPly.push(ply);
+  if (ply > collector.maxPlyMax) collector.maxPlyMax = ply;
+  collector.qParts.push(stats.qStats ?? emptyQStats());
+  collector.mineParts.push(stats.leafQBySide?.mine ?? emptyQStats());
+  collector.oppParts.push(stats.leafQBySide?.opp ?? emptyQStats());
+  collector.fullDecisions += 1;
+  if (stats.changedFromNnTop1) collector.overridden += 1;
+}
+
+function finalizeProbe(collector: GameProbeCollector): ProbeGameData {
+  return {
+    fullDecisions: collector.fullDecisions,
+    overridden: collector.overridden,
+    terminalDecisions: collector.terminalDecisions,
+    terminalLeaves: collector.terminalLeaves,
+    maxPlyMax: collector.maxPlyMax,
+    qStats: mergeQStats(...collector.qParts),
+    leafMine: mergeQStats(...collector.mineParts),
+    leafOpp: mergeQStats(...collector.oppParts),
+    candMin: collector.candMin,
+    candMax: collector.candMax,
+    candMean: collector.candMean,
+    terminalWorlds: collector.terminalWorlds,
+    maxPly: collector.maxPly,
+  };
 }
 
 export function emptyModes(): ModeCounter {
@@ -219,8 +333,13 @@ export function loadDuelAssets(): DuelAssets {
   return { model, duelConfig };
 }
 
-/** 仅包裹 chooseAction 计时 */
-export function timedAgent(agent: Agent, timer: SideTiming): Agent {
+/** 全局动作序号计数器（用于给改判点定位 playHistory 下标） */
+export interface ActionSeqCounter {
+  count: number;
+}
+
+/** 仅包裹 chooseAction 计时（可选：共享动作序号计数） */
+export function timedAgent(agent: Agent, timer: SideTiming, seq?: ActionSeqCounter): Agent {
   return {
     name: agent.name,
     chooseAction(observation: Observation, legal: readonly Combo[], canPass: boolean): AgentAction {
@@ -228,6 +347,7 @@ export function timedAgent(agent: Agent, timer: SideTiming): Agent {
       const action = agent.chooseAction(observation, legal, canPass);
       timer.ms += performance.now() - startedAt;
       timer.calls += 1;
+      if (seq) seq.count += 1;
       return action;
     },
     chooseTribute(observation: Observation, options: readonly Card[]): Card {
@@ -239,15 +359,24 @@ export function timedAgent(agent: Agent, timer: SideTiming): Agent {
   };
 }
 
-/** 包裹 DanZeroSearchAgent：计时 + 记录每次决策的引擎模式与搜索统计 */
+/**
+ * 包裹 DanZeroSearchAgent：计时 + 决策模式/搜索统计 + E2 探针 + 改判点记录（供 Referee 分叉）。
+ */
 export function timedSearchAgent(
   agent: DanZeroSearchAgent,
   timer: SideTiming,
   modes: ModeCounter,
+  options: {
+    readonly seq?: ActionSeqCounter;
+    readonly probe?: GameProbeCollector | null;
+    readonly forks?: RefereeFork[] | null;
+  } = {},
 ): Agent {
+  const { seq, probe, forks } = options;
   return {
     name: agent.name,
     chooseAction(observation: Observation, legal: readonly Combo[], canPass: boolean): AgentAction {
+      const recordIndex = seq ? seq.count : -1;
       const startedAt = performance.now();
       const action = agent.chooseAction(observation, legal, canPass);
       timer.ms += performance.now() - startedAt;
@@ -258,15 +387,27 @@ export function timedSearchAgent(
         if (decision.mode === 'full') {
           modes.fullWorlds += decision.stats.sampledWorlds;
           modes.fullNodes += decision.stats.exploredNodes;
+          if (probe) collectSearchProbe(probe, decision);
+          const nnTop1 = decision.stats.nnTop1Action;
+          if (
+            forks &&
+            decision.stats.changedFromNnTop1 &&
+            nnTop1 !== undefined &&
+            nnTop1 !== null &&
+            recordIndex >= 0
+          ) {
+            forks.push({ recordIndex, chosen: action, nnTop1 });
+          }
         }
       }
+      if (seq) seq.count += 1;
       return action;
     },
-    chooseTribute(observation: Observation, options: readonly Card[]): Card {
-      return agent.chooseTribute(observation, options);
+    chooseTribute(observation: Observation, options2: readonly Card[]): Card {
+      return agent.chooseTribute(observation, options2);
     },
-    chooseReturn(observation: Observation, options: readonly Card[]): Card {
-      return agent.chooseReturn(observation, options);
+    chooseReturn(observation: Observation, options2: readonly Card[]): Card {
+      return agent.chooseReturn(observation, options2);
     },
   };
 }
@@ -282,6 +423,10 @@ export interface GameOutcome {
   readonly newModes: ModeCounter;
   readonly newViolations: ViolationCounts;
   readonly oldViolations: ViolationCounts;
+  /** E2 搜索探针（collectProbe=false 时缺省） */
+  readonly probe?: ProbeGameData;
+  /** E2 改判裁判：本局改判点的 refDelta 列表（未启用/无改判时缺省） */
+  readonly refereeDeltas?: readonly number[];
 }
 
 /** 跑一局并返回结构化结果（进度 / 统计全部在主线程聚合） */
@@ -299,6 +444,9 @@ export function runDuelGame(
   const oldTimer: SideTiming = { calls: 0, ms: 0 };
   const newModes = emptyModes();
   const oldVsOld = config.oldVsOld;
+  const seq: ActionSeqCounter = { count: 0 };
+  const probeCollector = config.collectProbe === false ? null : newProbeCollector();
+  const forks: RefereeFork[] = [];
   const makeAgent = (seat: Seat): Agent => {
     if (newSeats.includes(seat)) {
       if (oldVsOld) {
@@ -311,6 +459,7 @@ export function runDuelGame(
             name: `old-first-${seat}`,
           }),
           newTimer,
+          seq,
         );
       }
       return timedSearchAgent(
@@ -325,6 +474,7 @@ export function runDuelGame(
         }),
         newTimer,
         newModes,
+        { seq, probe: probeCollector, forks },
       );
     }
     return timedAgent(
@@ -337,6 +487,7 @@ export function runDuelGame(
         name: `old-master-${seat}`,
       }),
       oldTimer,
+      seq,
     );
   };
   const agents: Record<Seat, Agent> = {
@@ -350,6 +501,26 @@ export function runDuelGame(
     agents,
   );
   const newWon = newSeats.includes(outcome.ranking.first);
+
+  // E2 改判裁判（基准侧；抽样 & 上限控制成本）
+  let refereeDeltas: number[] | undefined;
+  const refereeMax = config.refereeMaxPerGame ?? 0;
+  const refereeEvery = Math.max(1, Math.trunc(config.refereeEveryNthDeal ?? 1));
+  if (refereeMax > 0 && forks.length > 0 && dealIndex % refereeEvery === 0) {
+    const ctx: RefereeContext = {
+      model: assets.model,
+      config: assets.duelConfig,
+      armSeats: newSeats,
+      useMinusOneForPassOnly: config.newMasterUseMinusOneForPassOnly,
+    };
+    const deltas: number[] = [];
+    for (const fork of forks.slice(0, refereeMax)) {
+      const delta = judgeFork(deal, outcome.playHistory, fork, ctx);
+      if (delta !== null) deltas.push(delta);
+    }
+    refereeDeltas = deltas;
+  }
+
   return {
     dealIndex,
     roundIndex,
@@ -360,6 +531,8 @@ export function runDuelGame(
     newModes,
     newViolations: collectViolations(outcome.playHistory, newSeats),
     oldViolations: collectViolations(outcome.playHistory, oldSeats),
+    probe: probeCollector ? finalizeProbe(probeCollector) : undefined,
+    refereeDeltas,
   };
 }
 
@@ -380,11 +553,113 @@ export function runDuelDeal(
 // 聚合与报表
 // ---------------------------------------------------------------------------
 
+/** 数值分布（E2 探针用） */
+export interface ValueDistribution {
+  readonly n: number;
+  readonly min: number;
+  readonly mean: number;
+  readonly p50: number;
+  readonly p90: number;
+  readonly max: number;
+}
+
+export function distributionOf(values: readonly number[]): ValueDistribution {
+  if (values.length === 0) return { n: 0, min: 0, mean: 0, p50: 0, p90: 0, max: 0 };
+  const sorted = [...values].sort((a, b) => a - b);
+  const pick = (p: number): number => {
+    const idx = (sorted.length - 1) * p;
+    const lo = Math.floor(idx);
+    const hi = Math.ceil(idx);
+    if (lo === hi) return sorted[lo];
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+  };
+  const sum = sorted.reduce((a, b) => a + b, 0);
+  return {
+    n: sorted.length,
+    min: sorted[0],
+    mean: sum / sorted.length,
+    p50: pick(0.5),
+    p90: pick(0.9),
+    max: sorted[sorted.length - 1],
+  };
+}
+
+/** E2 探针汇总 */
+export interface ProbeSummary {
+  readonly fullDecisions: number;
+  readonly overridden: number;
+  readonly overrideRate: number;
+  readonly terminalDecisions: number;
+  readonly terminalDecisionRate: number;
+  readonly terminalLeaves: number;
+  readonly maxPlyMax: number;
+  readonly candMin: ValueDistribution;
+  readonly candMax: ValueDistribution;
+  readonly candMean: ValueDistribution;
+  readonly terminalWorlds: ValueDistribution;
+  readonly maxPly: ValueDistribution;
+  readonly qStats: QStats;
+  readonly leafMine: QStats;
+  readonly leafOpp: QStats;
+}
+
+function summarizeProbe(outcomes: readonly GameOutcome[]): ProbeSummary {
+  let fullDecisions = 0;
+  let overridden = 0;
+  let terminalDecisions = 0;
+  let terminalLeaves = 0;
+  let maxPlyMax = 0;
+  const qParts: QStats[] = [];
+  const mineParts: QStats[] = [];
+  const oppParts: QStats[] = [];
+  const candMin: number[] = [];
+  const candMax: number[] = [];
+  const candMean: number[] = [];
+  const terminalWorlds: number[] = [];
+  const maxPly: number[] = [];
+  for (const outcome of outcomes) {
+    const probe = outcome.probe;
+    if (!probe) continue;
+    fullDecisions += probe.fullDecisions;
+    overridden += probe.overridden;
+    terminalDecisions += probe.terminalDecisions;
+    terminalLeaves += probe.terminalLeaves;
+    if (probe.maxPlyMax > maxPlyMax) maxPlyMax = probe.maxPlyMax;
+    qParts.push(probe.qStats);
+    mineParts.push(probe.leafMine);
+    oppParts.push(probe.leafOpp);
+    for (const v of probe.candMin) candMin.push(v);
+    for (const v of probe.candMax) candMax.push(v);
+    for (const v of probe.candMean) candMean.push(v);
+    for (const v of probe.terminalWorlds) terminalWorlds.push(v);
+    for (const v of probe.maxPly) maxPly.push(v);
+  }
+  return {
+    fullDecisions,
+    overridden,
+    overrideRate: fullDecisions === 0 ? 0 : overridden / fullDecisions,
+    terminalDecisions,
+    terminalDecisionRate: fullDecisions === 0 ? 0 : terminalDecisions / fullDecisions,
+    terminalLeaves,
+    maxPlyMax,
+    candMin: distributionOf(candMin),
+    candMax: distributionOf(candMax),
+    candMean: distributionOf(candMean),
+    terminalWorlds: distributionOf(terminalWorlds),
+    maxPly: distributionOf(maxPly),
+    qStats: mergeQStats(...qParts),
+    leafMine: mergeQStats(...mineParts),
+    leafOpp: mergeQStats(...oppParts),
+  };
+}
+
 export interface DuelSummary {
   readonly perRound: readonly MatchStats[];
   readonly total: MatchStats;
   readonly newViolations: ViolationCounts;
   readonly oldViolations: ViolationCounts;
+  readonly probe: ProbeSummary;
+  readonly referee: RefereeSummary;
 }
 
 /** 把任意顺序的单局结果聚合为分轮 / 总计统计（顺序无关，便于多核并行汇总） */
@@ -393,10 +668,16 @@ export function summarizeOutcomes(outcomes: readonly GameOutcome[]): DuelSummary
   const total = emptyStats();
   const newViolations = emptyViolations();
   const oldViolations = emptyViolations();
+  const refByDeal = new Map<number, number[]>();
   for (const outcome of outcomes) {
     const net = outcome.newWon ? outcome.upgrade : -outcome.upgrade;
     addViolations(newViolations, outcome.newViolations);
     addViolations(oldViolations, outcome.oldViolations);
+    if (outcome.refereeDeltas && outcome.refereeDeltas.length > 0) {
+      const list = refByDeal.get(outcome.dealIndex) ?? [];
+      for (const delta of outcome.refereeDeltas) list.push(delta);
+      refByDeal.set(outcome.dealIndex, list);
+    }
     for (const stats of [perRound[outcome.roundIndex], total]) {
       stats.games += 1;
       if (outcome.newWon) stats.newMaster.wins += 1;
@@ -414,7 +695,14 @@ export function summarizeOutcomes(outcomes: readonly GameOutcome[]): DuelSummary
       stats.modes.fullNodes += outcome.newModes.fullNodes;
     }
   }
-  return { perRound, total, newViolations, oldViolations };
+  return {
+    perRound,
+    total,
+    newViolations,
+    oldViolations,
+    probe: summarizeProbe(outcomes),
+    referee: summarizeReferee([...refByDeal.values()]),
+  };
 }
 
 export function pct(value: number): string {
@@ -512,5 +800,43 @@ export function formatViolations(
 /** 生成「按副数发牌」的对局牌局列表（与既有基准共用同一牌序） */
 export function duelDeals(config: DuelConfig): TuneDeal[] {
   return makeDeals(config.dealCount, config.seedBase);
+}
+
+
+function fmtNum(value: number, digits = 2): string {
+  return Number.isFinite(value) ? value.toFixed(digits) : 'NaN';
+}
+
+function fmtQ(q: QStats): string {
+  if (q.count === 0) return 'n=0';
+  return `n=${q.count} min=${q.min.toFixed(2)} max=${q.max.toFixed(2)} mean=${(q.sum / q.count).toFixed(2)}`;
+}
+
+/** E2 探针报表 */
+export function formatProbeSummary(p: ProbeSummary): string {
+  if (p.fullDecisions === 0) return '【E2 搜索探针】无 full 决策（或未收集）';
+  const dist = (label: string, d: ValueDistribution): string =>
+    `  ${label}: n=${d.n} min=${fmtNum(d.min)} p50=${fmtNum(d.p50)} p90=${fmtNum(d.p90)} max=${fmtNum(d.max)} mean=${fmtNum(d.mean)}`;
+  return [
+    `【E2 搜索探针（full 决策）】${p.fullDecisions} 次；改判 ${p.overridden}（${pct(p.overrideRate)}）；含终局命中 ${p.terminalDecisions} 次（${pct(p.terminalDecisionRate)}）；终局叶子 ${p.terminalLeaves} 次；maxPly=${p.maxPlyMax}`,
+    dist('每决策·候选完成世界数(min)', p.candMin),
+    dist('每决策·候选完成世界数(max)', p.candMax),
+    dist('每决策·候选完成世界数(mean)', p.candMean),
+    dist('每决策·终局世界总数', p.terminalWorlds),
+    dist('每决策·最大 ply', p.maxPly),
+    `  Q（全部前向）: ${fmtQ(p.qStats)}`,
+    `  叶子 maxQ（我方动作者）: ${fmtQ(p.leafMine)}`,
+    `  叶子 maxQ（敌方动作者）: ${fmtQ(p.leafOpp)}`,
+  ].join('\n');
+}
+
+/** E2 改判裁判报表 */
+export function formatRefereeSummary(r: RefereeSummary): string {
+  if (r.samples === 0) return '【E2 改判裁判】无样本（未启用或本批无改判点）';
+  return [
+    `【E2 改判裁判（真实手牌分叉 → 四家 argmax 续打）】样本 ${r.samples}（无效 ${r.invalid}）`,
+    `  refDelta = value(选中) − value(NN top1)：mean=${r.meanDelta.toFixed(3)}，95% CI [${r.ciLow.toFixed(3)}, ${r.ciHigh.toFixed(3)}]（按副聚类）`,
+    `  改判结果：正 ${r.positive} / 零 ${r.zero} / 负 ${r.negative} → 正确率 ${pct(r.correctRate)}`,
+  ].join('\n');
 }
 

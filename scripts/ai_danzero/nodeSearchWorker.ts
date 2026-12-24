@@ -73,6 +73,11 @@ port.on('message', (data: InboundMessage) => {
         encodeMs: chunk.timing.encodeMs,
         nnMs: chunk.timing.nnMs,
       },
+      candidateTerminalWorlds: [...chunk.candidateTerminalWorlds],
+      terminalLeaves: chunk.terminalLeaves,
+      maxPly: chunk.maxPly,
+      qStats: chunk.qStats,
+      leafQBySide: chunk.leafQBySide,
     },
   });
 });
