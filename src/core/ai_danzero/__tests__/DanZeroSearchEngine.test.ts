@@ -322,8 +322,8 @@ describe('团队安全底线 H6 / H7（不炸队友 / 领出禁炸）', () => {
       expect(result.mode).toBe('quick');
       expect(sameCombo(result.action, expectedPick(flag))).toBe(true);
     }
-    // 按次覆盖不影响全局开关（当前默认满血口径 false）
-    expect(getUseMinusOneForPassOnly()).toBe(false);
+    // 按次覆盖不影响全局开关（当前默认哨兵口径 true）
+    expect(getUseMinusOneForPassOnly()).toBe(true);
   });
 
   it('H6：队友在桌面时根候选剔除炸弹并保留 PASS', () => {

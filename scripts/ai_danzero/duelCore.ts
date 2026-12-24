@@ -55,8 +55,8 @@ export interface DuelConfig {
   readonly newMasterTier: DanZeroDepthTier;
   readonly newMasterTrigger: DanZeroTriggerMode;
   readonly newMasterParams?: DanZeroSearchParameters;
-  /** 新大师编码口径：true = 哨兵（恰好 1 次 PASS → 全 -1）；false = 满血（全 0） */
-  readonly newMasterUseMinusOneForPassOnly: boolean;
+  /** 新大师编码口径：true = 哨兵（恰好 1 次 PASS → 全 -1）；false = 满血（全 0）；undefined = 跟随全局开关 */
+  readonly newMasterUseMinusOneForPassOnly?: boolean;
   /** 旧大师是否也用哨兵口径（缺省 undefined = 跟随全局开关；true = 与权重训练口径一致） */
   readonly oldMasterUseMinusOneForPassOnly?: boolean;
   /**

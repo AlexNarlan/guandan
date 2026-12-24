@@ -46,7 +46,7 @@ export interface DanZeroSearchAgentOptions {
   /**
    * 编码口径（按次覆盖 DanZeroEncoder 全局开关）：
    * true = 哨兵口径（恰好 1 次 PASS → 全 -1）；false = 满血口径（只 PASS 过 → 全 0）；
-   * 缺省 undefined = 跟随全局开关（当前默认 false）。
+   * 缺省 undefined = 跟随全局开关（当前默认 true = 哨兵）。
    */
   readonly useMinusOneForPassOnly?: boolean;
 }

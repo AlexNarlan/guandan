@@ -265,21 +265,21 @@ describe('DanZeroAgent 决策接口', () => {
 
     const actionVectors = [encodeAction(legal.combos[0]), encodeAction('pass')];
 
-    // 满血口径（当前默认，只 PASS 记全 0）：Q(♥34567 同花顺) > Q(PASS)
-    // → 纯单步 DanZero 会以同花顺压队友（已知取舍：全 0 口径整体胜率更高，队友协同由合体树搜索修正）。
+    // 默认口径（哨兵 = 与权重训练一致）：Q(PASS) > Q(♥34567 同花顺) → 东家不炸队友
     const defaultQs = MODEL.predictBatchWithSharedState(encodeState(observation), actionVectors);
-    expect(defaultQs[0]).toBeGreaterThan(defaultQs[1]);
+    expect(defaultQs[1]).toBeGreaterThan(defaultQs[0]);
     const defaultAgent = new DanZeroAgent({ model: MODEL });
-    expect(defaultAgent.chooseAction(observation, legal.combos, legal.canPass)).not.toBe('pass');
+    expect(defaultAgent.chooseAction(observation, legal.combos, legal.canPass)).toBe('pass');
 
-    // 哨兵口径（useMinusOneForPassOnly: true）：Q(PASS) > Q(同花顺) → 东家不炸队友
-    const sentinelQs = MODEL.predictBatchWithSharedState(
-      encodeState(observation, undefined, { useMinusOneForPassOnly: true }),
+    // 全 0 实验口径（useMinusOneForPassOnly: false）：Q(同花顺) > Q(PASS) → 纯单步会以同花顺压队友
+    //（Phase 0.5 实测：全 0 在旧大师自对弈中强 8.8pp，但按 D1 仍以训练口径哨兵为默认）
+    const full0Qs = MODEL.predictBatchWithSharedState(
+      encodeState(observation, undefined, { useMinusOneForPassOnly: false }),
       actionVectors,
     );
-    expect(sentinelQs[1]).toBeGreaterThan(sentinelQs[0]);
-    const sentinelAgent = new DanZeroAgent({ model: MODEL, useMinusOneForPassOnly: true });
-    expect(sentinelAgent.chooseAction(observation, legal.combos, legal.canPass)).toBe('pass');
+    expect(full0Qs[0]).toBeGreaterThan(full0Qs[1]);
+    const full0Agent = new DanZeroAgent({ model: MODEL, useMinusOneForPassOnly: false });
+    expect(full0Agent.chooseAction(observation, legal.combos, legal.canPass)).not.toBe('pass');
   });
 
   it('整局冒烟：4 个 DanZeroAgent 完整打完一局（决策全部合法、正常结算升级）', () => {

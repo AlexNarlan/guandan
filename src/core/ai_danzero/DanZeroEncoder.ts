@@ -26,7 +26,7 @@
  *      ※ 原版 card2array 的 ==[-1] 守卫只匹配【单个 -1】：PASS 2 次以上（从头到尾未出真牌）时
  *        reduce 得 [-1,-1,...]，card2array 会跳过全部 -1 → 块仍为全 0。
  *   3. 已打出过至少一次真牌                  → 累加该座位全部非 PASS 出牌计数。
- * （哨兵是否写 -1 由全局开关 useMinusOneForPassOnly 控制，默认 false；true 时恢复哨兵口径；
+ * （哨兵是否写 -1 由全局开关 useMinusOneForPassOnly 控制，默认 true（与权重训练 / golden 样本口径一致）；false 时回退全 0 实验口径；
  *   也可在 encodeState(obs, levelContext, options) 中按次覆盖。）
  *
  * 动作 54 维（encodeAction）：
@@ -119,12 +119,14 @@ export interface DanZeroLevelContext {
 
 /**
  * 全局开关：三家已出牌累计块中「只 PASS 过（从未打出真牌）」的座位是否写全 -1 哨兵。
- * - true：已行动但只 PASS 过 → 54 维全 -1 哨兵（哨兵口径，诊断胜率 58.5%）；
- * - false（默认，当前口径）：只 PASS 过 → 54 维全 0（与「从未轮到行动」同形）。
- *   依据前期 A/B 诊断：全 0 口径胜率 71.5%，显著优于哨兵口径 58.5%，故满血口径为默认。
+ * - true（默认，与权重训练 / golden 样本口径一致）：已行动但只 PASS 过 → 54 维全 -1 哨兵；
+ * - false（实验口径）：只 PASS 过 → 54 维全 0（与「从未轮到行动」同形）。
+ *   说明：此前 Windows 端曾把默认改成 false（未重训的特征改动）；基准 Phase 0.5 实测
+ *   「旧大师 哨兵 vs 旧大师 全0」2000 局：哨兵 45.6% vs 全0 54.4%（差 8.8pp，显著）。
+ *   按 D1 决策仍以「与训练一致」的哨兵口径为默认，全 0 保留为可选项/实验口径。
  *   可通过 setUseMinusOneForPassOnly() 全局切换，或在 encodeState 的 options 中按次覆盖。
  */
-let useMinusOneForPassOnly = false;
+let useMinusOneForPassOnly = true;
 
 /** 切换全局「只 PASS 过」哨兵口径（true = 全 -1 哨兵；false = 旧口径全 0） */
 export function setUseMinusOneForPassOnly(value: boolean): void {
