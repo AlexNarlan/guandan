@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { searchParametersForTier } from '../../src/core/ai_danzero/DanZeroSearchEngine';
-import { DEAL_SEED_BASE, summarizeOutcomes } from './duelCore';
+import { DEAL_SEED_BASE, formatRefereeSummary, summarizeOutcomes } from './duelCore';
 import type { DuelConfig, GameOutcome } from './duelCore';
 import { runDuelParallel } from './duelParallel';
 
@@ -30,6 +30,10 @@ function envNumber(name: string, fallback: number): number {
 const SAMPLED_DEALS = envNumber('E5_SAMPLED_DEALS', 50);
 const ORACLE_DEALS = envNumber('E5_ORACLE_DEALS', 1000);
 const WORKERS = envNumber('E5_WORKERS', 8);
+/** 可选：每局最多裁判的改判点数（0 = 关闭）；用于「oracle 足预算下改判的真实 refDelta」诊断 */
+const REFEREE_PER_GAME = envNumber('E5_REFEREE_PER_GAME', 0);
+/** 可选：1 = 跳过采样组（只跑 oracle 组，搭配 REFEREE 做快速诊断） */
+const SKIP_SAMPLED = envNumber('E5_SKIP_SAMPLED', 0) !== 0;
 
 /** D=1、预算放开、终局权重=1（v2 计划：E5 固定 terminalUpgradeWeight=1） */
 const D1_PARAMS = {
@@ -51,7 +55,7 @@ function makeConfig(dealCount: number, samples: number, oracle: boolean): DuelCo
     newMasterUseMinusOneForPassOnly: true,
     oldMasterUseMinusOneForPassOnly: true,
     collectProbe: true,
-    refereeMaxPerGame: 0,
+    refereeMaxPerGame: REFEREE_PER_GAME,
     oracle,
   };
 }
@@ -112,20 +116,25 @@ function reportGroup(label: string, outcomes: readonly GameOutcome[]): { lines: 
     `  旧大师胜率 ${pct(total.oldMaster.wins / n)}；搜索臂决策：短路 ${total.modes.shortcut} / 直觉 ${total.modes.quick} / full ${total.modes.full}`,
     `  探针：full ${probe.fullDecisions} 次，改判率 ${pct(probe.overrideRate)}，终局命中决策 ${pct(probe.terminalDecisionRate)}；每决策候选完成世界数(max) mean=${probe.candMax.mean.toFixed(2)}、mean-of-counts mean=${probe.candMean.mean.toFixed(2)}`,
   ];
+  if (REFEREE_PER_GAME > 0) lines.push(...formatRefereeSummary(summary.referee).split('\n'));
   return { lines, net };
 }
 
 describe('E5 足预算（D=1）/ oracle 明牌对照（双方哨兵，terminalUpgradeWeight=1）', () => {
   it('采样组（K=24）与 oracle 单世界组各跑一局量级对比 + 判读', async () => {
-    const sampledOutcomes = await runDuelParallel(makeConfig(SAMPLED_DEALS, 24, false), WORKERS);
+    const sampledOutcomes = SKIP_SAMPLED
+      ? []
+      : await runDuelParallel(makeConfig(SAMPLED_DEALS, 24, false), WORKERS);
     const oracleOutcomes = await runDuelParallel(makeConfig(ORACLE_DEALS, 1, true), WORKERS);
-    expect(sampledOutcomes).toHaveLength(SAMPLED_DEALS * 2);
+    if (!SKIP_SAMPLED) expect(sampledOutcomes).toHaveLength(SAMPLED_DEALS * 2);
     expect(oracleOutcomes).toHaveLength(ORACLE_DEALS * 2);
 
-    const sampled = reportGroup(
-      `组 1｜采样 K=24（D=1、预算放开、weight=1） vs 旧大师（哨兵）`,
-      sampledOutcomes,
-    );
+    const sampled = SKIP_SAMPLED
+      ? { lines: [] as string[], net: { n: 0, mean: 0, ciLow: 0, ciHigh: 0 } }
+      : reportGroup(
+          `组 1｜采样 K=24（D=1、预算放开、weight=1） vs 旧大师（哨兵）`,
+          sampledOutcomes,
+        );
     const oracle = reportGroup(
       `组 2｜oracle 真实手牌单世界（D=1、预算放开、weight=1） vs 旧大师（哨兵）`,
       oracleOutcomes,
