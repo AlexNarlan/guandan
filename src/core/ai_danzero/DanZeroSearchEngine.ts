@@ -198,6 +198,11 @@ export interface DanZeroSearchOptions {
    * 单步直觉、根候选剪枝、树内节点与叶子估值统一使用该口径，保证搜索内部特征一致。
    */
   readonly useMinusOneForPassOnly?: boolean;
+  /**
+   * 仅供测试（E1 正确性护栏）：关闭 alpha-beta 剪枝，使 minimax 退化为纯 minimax，
+   * 用于校验「带剪枝 ≡ 不带剪枝」的结果一致性。默认 false，生产路径不使用。
+   */
+  readonly disableAlphaBeta?: boolean;
 }
 
 /** 把搜索选项里的编码口径转成 encodeState 的第 3 个参数（缺省 undefined = 跟随全局开关） */
@@ -291,8 +296,11 @@ function moverTeam(observation: Observation, mover: Seat): TeamId {
   return isOpponentSeat(mover) ? otherTeam(self) : self;
 }
 
-/** 以 mover 为观察者、从 sim 重建公开 Observation（供 encodeState，绝不虚构信息） */
-function reconstructObservation(
+/**
+ * 以 mover 为观察者、从 sim 重建公开 Observation（供 encodeState，绝不虚构信息）。
+ * 导出供 E1 单测做「模拟节点编码 ≡ 真实对局编码」逐位比对（诊断/测试用途，不改变搜索行为）。
+ */
+export function reconstructObservation(
   sim: GameSimulator,
   mover: Seat,
   playHistory: readonly PlayRecord[],
@@ -300,7 +308,9 @@ function reconstructObservation(
 ): Observation {
   const handCounts: Record<Seat, number> = { 0: 0, 1: 0, 2: 0, 3: 0 };
   for (const rel of [0, 1, 2, 3] as const) {
-    handCounts[rel] = sim.handOf(relativeToMover(mover, rel)).length;
+    // mover 视角的 rel 号位 = base 视角的 ((mover + rel) % 4) 号位（相对座位按出牌顺序环形）
+    // 修正（E1 抓到的 bug）：原写法 relativeToMover(mover, rel) 把两个参数传反，导致下家/上家张数互换。
+    handCounts[rel] = sim.handOf(((mover + rel) % 4) as Seat).length;
   }
   const finishedOrder: Seat[] = [];
   for (const abs of [0, 1, 2, 3] as const) {
@@ -411,6 +421,8 @@ interface SearchCtx {
   readonly timing: SearchTimingParts;
   /** 节点 / 叶子编码口径（undefined = 跟随 DanZeroEncoder 全局开关） */
   readonly encodeOptions: DanZeroEncodeOptions | undefined;
+  /** 仅供测试：关闭 alpha-beta 剪枝（校验剪枝等价性）；生产恒为 false */
+  readonly disableAlphaBeta: boolean;
   /** 预算超限（墙钟 / 节点）后置 true，逐层快速上浮 */
   budgetExceeded: boolean;
   exploredNodes: number;
@@ -422,6 +434,7 @@ function makeCtx(
   now: () => number,
   base: Observation,
   encodeOptions?: DanZeroEncodeOptions,
+  disableAlphaBeta = false,
 ): SearchCtx {
   return {
     model,
@@ -431,6 +444,7 @@ function makeCtx(
     base,
     timing: emptyTiming(),
     encodeOptions,
+    disableAlphaBeta,
     budgetExceeded: false,
     exploredNodes: 0,
   };
@@ -578,7 +592,7 @@ function minimax(
       if (value < beta) beta = value;
     }
     hasValue = true;
-    if (alpha >= beta) break;
+    if (!ctx.disableAlphaBeta && alpha >= beta) break;
   }
   return hasValue ? value : leafValue(sim, playHistory, ctx);
 }
@@ -711,7 +725,7 @@ export function rootCandidateActions(
   options: DanZeroSearchOptions,
 ): readonly (Combo | 'pass')[] {
   const now = options.now ?? (() => performance.now());
-  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options));
+  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options), options.disableAlphaBeta === true);
   const rootSim = GameSimulator.fromObservation(observation, probeWorld);
   const bombsAllowed = rootBombsAllowed(observation);
   const handSize = observation.hand.length;
@@ -753,7 +767,7 @@ export function evaluateSearchChunk(
   options: DanZeroSearchOptions,
 ): SearchChunkResult {
   const now = options.now ?? (() => performance.now());
-  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options));
+  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options), options.disableAlphaBeta === true);
   const n = rootActions.length;
   const sums = new Array<number>(n).fill(0);
   const counts = new Array<number>(n).fill(0);

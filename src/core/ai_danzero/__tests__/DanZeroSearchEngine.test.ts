@@ -11,12 +11,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { deckCards } from '../../__tests__/helpers';
-import { mulberry32 } from '../../Deck';
-import type { Rng } from '../../Deck';
-import { legalCombos } from '../../ai_v2/adapter';
+import { dealCards, mulberry32 } from '../../Deck';
+import type { Seat as EngineSeat, Rng } from '../../Deck';
+import { GameRound } from '../../GameRound';
+import { comboFromHand, legalCombos, observeRound } from '../../ai_v2/adapter';
 import { DEFAULT_AI_CONFIG } from '../../ai_v2/config';
 import { Belief } from '../../ai_v2/belief';
-import type { Combo, Observation, Seat } from '../../ai_v2/types';
+import type { HiddenHands } from '../../ai_v2/belief';
+import { GameSimulator } from '../../ai_v2/simulator';
+import { relativeSeatOf } from '../../ai_v2/seats';
+import type { Card, Combo, Observation, PlayRecord, Seat } from '../../ai_v2/types';
 import { DanZeroModel } from '../DanZeroModel';
 import { encodeAction, encodeState, getUseMinusOneForPassOnly } from '../DanZeroEncoder';
 import {
@@ -24,6 +28,7 @@ import {
   decideSearch,
   evaluateSearchChunk,
   isEndgameByCounts,
+  reconstructObservation,
   rootCandidateActions,
   searchParametersForTier,
   seedForObservation,
@@ -341,3 +346,176 @@ describe('团队安全底线 H6 / H7（不炸队友 / 领出禁炸）', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// E1 正确性护栏（Phase 1）：alpha-beta 等价性 + 模拟编码 ≡ 真实对局编码
+// ---------------------------------------------------------------------------
+
+describe('E1 正确性护栏', () => {
+  it('alpha-beta 与纯 minimax 等价（同一世界/预算放开，sums/counts 逐值一致）', () => {
+    const obs = observationOf(['S5', 'C5', 'H5', 'S6', 'C6', 'H6', 'D9', 'D10'], '2');
+    const belief = new Belief(DEFAULT_AI_CONFIG).update(obs);
+    const params = {
+      ...quickParams(),
+      samples: 1,
+      depth: 2,
+      endgame: false,
+      nodeBudget: 1_000_000,
+      budgetMs: 1_000_000,
+    };
+    const rng = seedRng(obs, params);
+    const worlds: HiddenHands[] = [belief.sampleHiddenHands(rng)];
+    const root = rootCandidateActions(MODEL, obs, worlds[0], params, {});
+    expect(root.length).toBeGreaterThanOrEqual(2);
+    const pruned = evaluateSearchChunk(MODEL, obs, worlds, root, params, {});
+    const pure = evaluateSearchChunk(MODEL, obs, worlds, root, params, {
+      disableAlphaBeta: true,
+    });
+    expect(pure.sums).toHaveLength(pruned.sums.length);
+    for (let i = 0; i < pruned.sums.length; i += 1) {
+      expect(pure.sums[i]).toBe(pruned.sums[i]);
+      expect(pure.counts[i]).toBe(pruned.counts[i]);
+    }
+    // 纯 minimax 探索节点数应 ≥ 带剪枝（剪枝不得多走节点）
+    expect(pure.exploredNodes).toBeGreaterThanOrEqual(pruned.exploredNodes);
+  });
+
+  interface Mirror {
+    readonly level: '7';
+    readonly round: GameRound;
+    readonly sim: GameSimulator;
+    readonly base: Observation;
+    readonly history: PlayRecord[];
+  }
+
+  /** 用同一副牌同时建立真实对局（GameRound）与模拟器（GameSimulator，初始观测 + 真实暗牌） */
+  function buildMirror(
+    hands: Readonly<Record<EngineSeat, readonly Card[]>>,
+    firstLead: EngineSeat,
+  ): Mirror {
+    const level = '7' as const;
+    const round = new GameRound({
+      level,
+      roundNumber: 1,
+      hands: {
+        north: [...hands.north],
+        east: [...hands.east],
+        south: [...hands.south],
+        west: [...hands.west],
+      },
+      firstLead,
+    });
+    const base = observeRound(round, 'north'); // 任何动作之前，观察者 = north（相对 0）
+    const hidden: HiddenHands = {
+      1: [...hands.east],
+      2: [...hands.south],
+      3: [...hands.west],
+    };
+    const sim = GameSimulator.fromObservation(base, hidden);
+    return { level, round, sim, base, history: [] };
+  }
+
+  /** 同一步同时在真实对局与模拟器上执行，并把记录写入模拟历史（与 observeRound 派生的记录同构） */
+  function playBoth(m: Mirror, action: readonly Card[] | 'pass'): void {
+    const abs = m.round.currentTurn;
+    const seat = relativeSeatOf(abs, 'north');
+    const leading = m.round.lastValidMove === null;
+    if (action === 'pass') {
+      m.round.pass(abs);
+      m.sim.apply('pass');
+      m.history.push({
+        seat,
+        combo: null,
+        remaining: m.round.handSizeOf(abs),
+        leading: false,
+      });
+      return;
+    }
+    const played = m.round.play(abs, action);
+    const combo = comboFromHand(played, m.level);
+    m.sim.apply(combo);
+    m.history.push({
+      seat,
+      combo,
+      remaining: m.round.handSizeOf(abs),
+      leading,
+    });
+  }
+
+  /** 当前行动者（绝对座位）的「合法单张」；压不过则 PASS */
+  function pickSingle(m: Mirror): Card[] | 'pass' {
+    const abs = m.round.currentTurn;
+    const last = m.round.lastValidMove;
+    const previous = last ? comboFromHand(last, m.level) : null;
+    const legal = legalCombos(m.round.handOf(abs), m.level, previous);
+    const single = legal.combos.find((combo) => combo.type === 'single');
+    return single ? [...single.cards] : 'pass';
+  }
+
+  /** 断言：北家行动时，「模拟重建观测 + encodeState」与「真实 observeRound + encodeState」逐位一致 */
+  function expectMirrorEncodingsEqual(m: Mirror): void {
+    expect(m.round.currentTurn).toBe('north');
+    expect(m.sim.turnSeat()).toBe(0);
+    const realObs = observeRound(m.round, 'north');
+    expect(realObs.playHistory).toHaveLength(m.history.length);
+    const simObs = reconstructObservation(m.sim, 0, m.history, m.base);
+    const realState = encodeState(realObs);
+    const simState = encodeState(simObs);
+    expect(Array.from(simState)).toEqual(Array.from(realState));
+    const realKeys = legalCombos(realObs.hand, realObs.level, realObs.lastPlay).combos.map(
+      (combo) => combo.key,
+    );
+    const simKeys = legalCombos(simObs.hand, simObs.level, simObs.lastPlay).combos.map(
+      (combo) => combo.key,
+    );
+    expect(simKeys).toEqual(realKeys);
+  }
+
+  it('模拟编码 ≡ 真实对局编码（中局：含 PASS 历史 / 只 PASS 过哨兵 / 对家台面）', () => {
+    const deal = dealCards('7', mulberry32(20261224));
+    const m = buildMirror(deal.hands, 'north');
+    // 第 1 墩：北领单 → 东 PASS → 南（对家）压单 → 西 PASS → 北 PASS → 东 PASS（本墩结束）
+    playBoth(m, pickSingle(m));
+    playBoth(m, 'pass');
+    const southBeat = pickSingle(m);
+    expect(southBeat).not.toBe('pass');
+    playBoth(m, southBeat);
+    playBoth(m, 'pass');
+    playBoth(m, 'pass');
+    playBoth(m, 'pass');
+    // 第 2 墩：南领单 → 西 PASS → 轮到北（对家台面）
+    playBoth(m, pickSingle(m));
+    playBoth(m, 'pass');
+    expect(m.round.currentTurn).toBe('north');
+    expectMirrorEncodingsEqual(m);
+  });
+
+  it('模拟编码 ≡ 真实对局编码（残局 + 接风 + 有人已出完）', () => {
+    // 小牌局（残局）：北 2 张 / 东 3 张 / 南 2 张 / 西 1 张
+    // 注：GameSimulator.fromObservation 以「观察者=0 为当前行动者」建局，故 firstLead 用 north。
+    const pool = deckCards('S3', 'S5', 'H7', 'D8', 'S10', 'C9', 'HJ', 'S9');
+    const hands = {
+      north: [pool[0], pool[1]],
+      east: [pool[2], pool[3], pool[4]],
+      south: [pool[5], pool[6]],
+      west: [pool[7]],
+    };
+    const m = buildMirror(hands, 'north');
+    playBoth(m, pickSingle(m)); // 北领单（S3/S5）
+    playBoth(m, 'pass'); // 东 PASS
+    playBoth(m, 'pass'); // 南 PASS
+    const westPlay = pickSingle(m);
+    expect(westPlay).not.toBe('pass'); // 西用唯一一张压过 → 出完
+    playBoth(m, westPlay);
+    expect(m.round.finishedOrder).toEqual(['west']);
+    playBoth(m, 'pass'); // 北 PASS
+    playBoth(m, 'pass'); // 东 PASS
+    playBoth(m, 'pass'); // 南 PASS → 接风：西的对家东家领出
+    expect(m.round.currentTurn).toBe('east');
+    playBoth(m, pickSingle(m)); // 东领单
+    playBoth(m, 'pass'); // 南 PASS（西已出完跳过）→ 轮到北
+    expect(m.round.currentTurn).toBe('north');
+    expectMirrorEncodingsEqual(m);
+  });
+});
+
