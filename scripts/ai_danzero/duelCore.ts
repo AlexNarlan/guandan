@@ -45,6 +45,7 @@ import type { RefereeContext, RefereeFork, RefereeSummary } from './referee';
 import { wrapAgentWithQProbe } from './qProbe';
 import type { QProbeSink } from './qProbe';
 import { OracleSearchAgent } from './oracleAgent';
+import { HeuristicAgent } from '../../src/core/ai_v2/decision';
 import { DanZeroWasmKernel } from '../../src/core/ai_danzero/wasm/kernel';
 
 export const DEAL_SEED_BASE = 20261221;
@@ -94,6 +95,11 @@ export interface DuelConfig {
   readonly oldMasterForceQuick?: boolean;
   /** E5：第一臂改用 oracle 世界搜索（真实手牌单世界，无采样误差；只在基准侧） */
   readonly oracle?: boolean;
+  /**
+   * 「新大师 vs 困难档 Expert」基准：旧大师臂改用 ai_v2 困难档 HeuristicAgent
+   * （assets.duelConfig = configForDifficulty('hard', tuned)，与 danzeroVsExpertBenchmark 同一对手）。
+   */
+  readonly oldMasterExpert?: boolean;
 }
 
 /** 可被 timedSearchAgent 包裹的搜索 Agent（DanZeroSearchAgent / OracleSearchAgent 均满足） */
@@ -570,7 +576,14 @@ export function runDuelGame(
       qFlag = oldVsOld
         ? oldVsOld.secondUseMinusOneForPassOnly
         : config.oldMasterUseMinusOneForPassOnly;
-      if (config.oldMasterForceQuick === true) {
+      if (config.oldMasterExpert === true) {
+        // 新大师 vs 困难档 Expert（ai_v2 困难档启发式，与 danzeroVsExpertBenchmark 同一对手）
+        agent = timedAgent(
+          new HeuristicAgent({ config: assets.duelConfig, name: `expert-${seat}` }),
+          oldTimer,
+          seq,
+        );
+      } else if (config.oldMasterForceQuick === true) {
         // E4：第二臂 = DanZeroSearchAgent(forceQuick)（旧大师 + H6/H7）
         agent = timedSearchAgent(
           new DanZeroSearchAgent({
