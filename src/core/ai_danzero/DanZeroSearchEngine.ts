@@ -87,9 +87,23 @@ export interface DanZeroSearchParameters {
   readonly baseSeed: number;
   readonly terminalUpgradeWeight: number;
   readonly tacticalQCloseMargin: number;
+  /**
+   * Phase 6.5：NN 行数预算（Σ(状态×动作) 行数 = 每次批量前向的候选动作数之和）。
+   * 行预算**按世界均分**（每世界上限 = floor(rowBudget / 世界数)）→ 与分块方式无关，
+   * 固定行预算下 1/2/4 核逐位一致（区别于 nodeBudget / budgetMs 的按块计量）。
+   * undefined / ≤0 = 不启用（仅用 nodeBudget + budgetMs）。
+   */
+  readonly rowBudget?: number;
 }
 
-/** 极速 / 平衡 / 深算 三档默认数值 */
+/**
+ * 极速 / 平衡 / 深算 三档默认数值。
+ *
+ * Phase 6.5 起每档带默认 `rowBudget`（NN 行数预算，按世界均分 → 跨核确定）：
+ * 标定依据：E 系列 `nodeBudget=11`（等效现网 28ms）实测 **64.8 行/次 full 决策**（12 局 241 次 full，
+ * 15,610 行）→ balanced 取 64；speed/deep 按 12ms/46ms 档位等比取 32/128。
+ * 需要复现 E 系列「只按 nodeBudget + budgetMs」的确定性预算时，请显式传 `rowBudget: undefined`。
+ */
 export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchParameters {
   switch (tier) {
     case 'speed':
@@ -106,6 +120,7 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         baseSeed: 20261223,
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
+        rowBudget: 32,
       };
     case 'balanced':
       return {
@@ -121,6 +136,7 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         baseSeed: 20261223,
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
+        rowBudget: 64,
       };
     case 'deep':
       return {
@@ -136,6 +152,7 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         baseSeed: 20261223,
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
+        rowBudget: 128,
       };
   }
 }
@@ -209,6 +226,8 @@ export function mergeQStats(...parts: readonly (QStats | undefined)[]): QStats {
 export interface DanZeroSearchStats {
   /** 单手推演探索的节点总数（树递归入子树次数） */
   readonly exploredNodes: number;
+  /** Phase 6.5：NN 行数（Σ 每次批量前向的候选动作数；含根剪枝与单步直觉） */
+  readonly rowsUsed?: number;
   /** 采样世界数（成功评估采样数，≤ samples） */
   readonly sampledWorlds: number;
   /** 根候选数（NN 排序后的动作数） */
@@ -287,6 +306,20 @@ export interface DanZeroSearchOptions {
    * 例如 oracle 用真实三家暗牌的单世界，或固定世界列表做确定性对比）。默认 undefined = 正常采样。
    */
   readonly worlds?: readonly HiddenHands[];
+  /**
+   * Phase 6.5：全局截止时间（**绝对时间戳**，epoch ms / `Date.now()` 口径）。
+   * 提供时所有分块共用这一截止（不再每块 `now() + budgetMs`，避免多核把总搜索量放大 N 倍）；
+   * 引擎内部按 `now() + max(0, deadline − wallNow())` 换算为本地单调时钟截止。
+   */
+  readonly deadline?: number;
+  /** 全局截止换算用墙钟（epoch ms；缺省 `Date.now`，测试可注入） */
+  readonly wallNow?: () => number;
+  /**
+   * 内部（Phase 6.5）：行预算均分用的「世界总数」。多核分块时由主线程 / WorkerPool 设置为
+   * 本次决策的总世界数（每块仍按 floor(rowBudget / 世界总数) 截断 → 与分块无关）；
+   * 缺省 = 本次 evaluateSearchChunk 传入的世界数。
+   */
+  readonly rowBudgetWorlds?: number;
 }
 
 /** 把搜索选项里的编码口径转成 encodeState 的第 3 个参数（缺省 undefined = 跟随全局开关） */
@@ -573,6 +606,26 @@ interface SearchCtx {
   /** 预算超限（墙钟 / 节点）后置 true，逐层快速上浮 */
   budgetExceeded: boolean;
   exploredNodes: number;
+  /** NN 行数预算（Phase 6.5）：本世界已用行数 / 每世界上限（0 = 不启用） */
+  rowsUsedWorld: number;
+  readonly rowsCapWorld: number;
+  /** 本世界行预算耗尽（逐层快速上浮；按世界重置，不影响其他世界） */
+  rowExhausted: boolean;
+  /** 本次评估累计行数（跨世界，统计用） */
+  rowsUsedTotal: number;
+}
+
+/** 全局截止：options.deadline（epoch ms）→ 本地单调时钟截止；缺省 now() + budgetMs */
+function deadlineOf(
+  now: () => number,
+  params: DanZeroSearchParameters,
+  options: DanZeroSearchOptions,
+): number {
+  if (options.deadline !== undefined) {
+    const wallNow = options.wallNow ?? Date.now;
+    return now() + Math.max(0, options.deadline - wallNow());
+  }
+  return now() + params.budgetMs;
 }
 
 function makeCtx(
@@ -582,12 +635,14 @@ function makeCtx(
   base: Observation,
   encodeOptions?: DanZeroEncodeOptions,
   disableAlphaBeta = false,
+  deadline?: number,
+  rowsCapWorld = 0,
 ): SearchCtx {
   return {
     model,
     params,
     now,
-    deadline: now() + params.budgetMs,
+    deadline: deadline ?? now() + params.budgetMs,
     base,
     timing: emptyTiming(),
     encodeOptions,
@@ -595,6 +650,10 @@ function makeCtx(
     probe: newProbe(),
     budgetExceeded: false,
     exploredNodes: 0,
+    rowsUsedWorld: 0,
+    rowsCapWorld,
+    rowExhausted: false,
+    rowsUsedTotal: 0,
   };
 }
 
@@ -621,6 +680,8 @@ function leafValue(
   const nnStart = ctx.now();
   const qs = ctx.model.predictBatchWithSharedState(enc.state, enc.vectors);
   ctx.timing.nnMs += ctx.now() - nnStart;
+  ctx.rowsUsedWorld += qs.length;
+  ctx.rowsUsedTotal += qs.length;
   let qMax = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < qs.length; i += 1) {
     accumulateQ(ctx.probe.q, qs[i]);
@@ -657,6 +718,8 @@ function pruneByNN(
   const nnStart = ctx.now();
   const qs = ctx.model.predictBatchWithSharedState(enc.state, enc.vectors);
   ctx.timing.nnMs += ctx.now() - nnStart;
+  ctx.rowsUsedWorld += qs.length;
+  ctx.rowsUsedTotal += qs.length;
   for (let i = 0; i < qs.length; i += 1) accumulateQ(ctx.probe.q, qs[i]);
   const mover = enc.mover;
   const myHandSize = sim.handOf(mover).length;
@@ -729,6 +792,12 @@ function minimax(
     ctx.budgetExceeded = true;
     return leafValue(sim, playHistory, ctx);
   }
+  // Phase 6.5：行数预算耗尽 → 本世界内快速上浮（置 rowExhausted，不污染其他世界）
+  if (ctx.rowExhausted) return leafValue(sim, playHistory, ctx);
+  if (ctx.rowsCapWorld > 0 && ctx.rowsUsedWorld >= ctx.rowsCapWorld) {
+    ctx.rowExhausted = true;
+    return leafValue(sim, playHistory, ctx);
+  }
   if (sim.isFinished) {
     ctx.probe.terminalLeaves += 1;
     const terminal = sim.terminalValue();
@@ -763,6 +832,7 @@ function minimax(
     sim.restore(snap);
     playHistory.length = historyLen;
     if (ctx.budgetExceeded) return hasValue ? value : child;
+    if (ctx.rowExhausted) return hasValue ? value : child;
     if (maximizing) {
       if (!hasValue || child > value) value = child;
       if (value > alpha) alpha = value;
@@ -913,7 +983,15 @@ export function rootCandidateInfo(
   options: DanZeroSearchOptions,
 ): RootCandidateInfo {
   const now = options.now ?? (() => performance.now());
-  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options), options.disableAlphaBeta === true);
+  const ctx = makeCtx(
+    model,
+    params,
+    now,
+    observation,
+    encodeOptionsOf(options),
+    options.disableAlphaBeta === true,
+    deadlineOf(now, params, options),
+  );
   const rootSim = GameSimulator.fromObservation(observation, probeWorld);
   const bombsAllowed = rootBombsAllowed(observation);
   const handSize = observation.hand.length;
@@ -951,6 +1029,8 @@ export interface SearchChunkResult {
   readonly exploredNodes: number;
   readonly sampledWorlds: number;
   readonly timing: SearchTimingParts;
+  /** Phase 6.5：本块 NN 行数（Σ 批量前向的候选动作数；跨块求和） */
+  readonly rowsUsed: number;
   // ---- E2 插桩（仅观测，不参与决策；跨块合并见 WorkerPool.mergeChunkResults）----
   /** 各根候选「在多少个世界里至少走到过一次终局」 */
   readonly candidateTerminalWorlds: readonly number[];
@@ -969,9 +1049,13 @@ export interface SearchChunkResult {
  * 主线程内联与多个 Worker 各自调用本函数处理世界子块，再把各块 Sums/Counts 求和即得
  * 与「单线程跑全部世界」逐位一致的结果（跨核分发一致性的核心）。
  *
- * 注意：预算（nodeBudget / budgetMs）按「本次调用」独立计量。任一方触发预算截断后，
+ * 注意：预算（nodeBudget / budgetMs / deadline）按「本次调用」独立计量。任一方触发预算截断后，
  * 分块评估与单线程全量评估不再逐位一致（单线程按整批计量、分块则每块各有一份预算，
  * 因此多核下实际投入的搜索量更大）。需要严格一致时应给足预算。
+ *
+ * Phase 6.5：**rowBudget 例外**——行预算按「每世界」均分（floor(rowBudget / 世界数)），
+ * 每个世界独立计数、独立截断，与分块方式无关 → 固定行预算下 1/2/4 核结果逐位一致。
+ * 全局截止（options.deadline）供多核共用同一绝对截止（顶层换算到本地单调时钟）。
  */
 export function evaluateSearchChunk(
   model: DanZeroModel,
@@ -982,7 +1066,22 @@ export function evaluateSearchChunk(
   options: DanZeroSearchOptions,
 ): SearchChunkResult {
   const now = options.now ?? (() => performance.now());
-  const ctx = makeCtx(model, params, now, observation, encodeOptionsOf(options), options.disableAlphaBeta === true);
+  const rowsBudget = params.rowBudget;
+  const worldsForBudget = Math.max(1, Math.floor(options.rowBudgetWorlds ?? worlds.length));
+  const rowsCapWorld =
+    rowsBudget !== undefined && rowsBudget > 0 && worlds.length > 0
+      ? Math.max(1, Math.floor(rowsBudget / worldsForBudget))
+      : 0;
+  const ctx = makeCtx(
+    model,
+    params,
+    now,
+    observation,
+    encodeOptionsOf(options),
+    options.disableAlphaBeta === true,
+    deadlineOf(now, params, options),
+    rowsCapWorld,
+  );
   const n = rootActions.length;
   const sums = new Array<number>(n).fill(0);
   const counts = new Array<number>(n).fill(0);
@@ -991,8 +1090,12 @@ export function evaluateSearchChunk(
     const sim = GameSimulator.fromObservation(observation, world);
     const history = [...observation.playHistory];
     const baseSnap = sim.snapshot();
+    // 行预算：每个世界独立计数（与分块/核数无关，跨核逐位一致）
+    ctx.rowsUsedWorld = 0;
+    ctx.rowExhausted = false;
     for (let ci = 0; ci < n; ci += 1) {
       if (ctx.budgetExceeded) break;
+      if (ctx.rowExhausted) break;
       sim.restore(baseSnap);
       history.length = observation.playHistory.length;
       const candidate = rootActions[ci];
@@ -1018,6 +1121,7 @@ export function evaluateSearchChunk(
       );
       if (ctx.probe.terminalLeaves > terminalBefore) candidateTerminalWorlds[ci] += 1;
       counts[ci] += 1;
+      if (ctx.rowExhausted) break;
     }
   }
   return {
@@ -1026,6 +1130,7 @@ export function evaluateSearchChunk(
     exploredNodes: ctx.exploredNodes,
     sampledWorlds: worlds.length,
     timing: ctx.timing,
+    rowsUsed: ctx.rowsUsedTotal,
     candidateTerminalWorlds,
     terminalLeaves: ctx.probe.terminalLeaves,
     maxPly: ctx.probe.maxPly,
@@ -1120,6 +1225,7 @@ function runFullSearch(
   const n = chunk.sums.length;
   const { bestIdx, meanScores } = selectBestCandidate(chunk);
   const chosenKey = stableActionKey(rootActions[bestIdx]);
+  const mergedQ = mergeQStats(rootInfo.qStats, chunk.qStats);
   return {
     action: rootActions[bestIdx],
     reason: `danzero-search: 选中 ${actionLabel(rootActions[bestIdx])} value=${meanScores[bestIdx].toFixed(3)} worlds=${chunk.counts[bestIdx]}`,
@@ -1133,7 +1239,8 @@ function runFullSearch(
       candidateTerminalWorlds: chunk.candidateTerminalWorlds,
       terminalLeaves: chunk.terminalLeaves,
       maxPly: chunk.maxPly,
-      qStats: mergeQStats(rootInfo.qStats, chunk.qStats),
+      qStats: mergedQ,
+      rowsUsed: mergedQ.count,
       leafQBySide: chunk.leafQBySide,
       nnTop1Key: rootInfo.nnTop1Key,
       nnTop1Action: rootInfo.nnTop1Action,
@@ -1247,6 +1354,7 @@ function preSearch(
         sampledWorlds: 0,
         rootCandidates: 0,
         qStats: qStatsOf(scores),
+        rowsUsed: scores.length,
         nnTop1Key: chosenKey,
         chosenKey,
         changedFromNnTop1: false,
@@ -1400,6 +1508,7 @@ export async function decideSearchWithPool(
   const n = chunk.sums.length;
   const { bestIdx, meanScores } = selectBestCandidate(chunk);
   const chosenKey = stableActionKey(rootActions[bestIdx]);
+  const mergedQ = mergeQStats(rootInfo.qStats, chunk.qStats);
   return assembleFull(
     {
       actionEnumMs: chunk.timing.actionEnumMs,
@@ -1419,7 +1528,8 @@ export async function decideSearchWithPool(
       candidateTerminalWorlds: chunk.candidateTerminalWorlds,
       terminalLeaves: chunk.terminalLeaves,
       maxPly: chunk.maxPly,
-      qStats: mergeQStats(rootInfo.qStats, chunk.qStats),
+      qStats: mergedQ,
+      rowsUsed: mergedQ.count,
       leafQBySide: chunk.leafQBySide,
       nnTop1Key: rootInfo.nnTop1Key,
       nnTop1Action: rootInfo.nnTop1Action,

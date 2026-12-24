@@ -61,6 +61,8 @@ export interface DistributedChunkResult {
     readonly encodeMs: number;
     readonly nnMs: number;
   };
+  /** Phase 6.5：本块 NN 行数（跨块求和） */
+  readonly rowsUsed?: number;
   // ---- E2 插桩（可选；跨块合并见 mergeChunkResults）----
   readonly candidateTerminalWorlds?: readonly number[];
   readonly terminalLeaves?: number;
@@ -113,6 +115,7 @@ export function mergeChunkResults(
   const counts = new Array<number>(len).fill(0);
   let exploredNodes = 0;
   let sampledWorlds = 0;
+  let rowsUsed = 0;
   const timing = { actionEnumMs: 0, encodeMs: 0, nnMs: 0 };
   // E2 探针合并
   const candidateTerminalWorlds = new Array<number>(len).fill(0);
@@ -124,6 +127,7 @@ export function mergeChunkResults(
   for (const result of results) {
     exploredNodes += result.exploredNodes;
     sampledWorlds += result.sampledWorlds;
+    rowsUsed += result.rowsUsed ?? 0;
     timing.actionEnumMs += result.timing.actionEnumMs;
     timing.encodeMs += result.timing.encodeMs;
     timing.nnMs += result.timing.nnMs;
@@ -156,6 +160,7 @@ export function mergeChunkResults(
     exploredNodes,
     sampledWorlds,
     timing,
+    rowsUsed,
     candidateTerminalWorlds,
     terminalLeaves,
     maxPly,
@@ -231,6 +236,10 @@ export class WorkerPool {
         timing: { actionEnumMs: 0, encodeMs: 0, nnMs: 0 },
       };
     }
+    // Phase 6.5：行预算按**总世界数**均分（分块后每块仍用同一每世界上限 → 跨核逐位一致）
+    if (job.options.rowBudgetWorlds === undefined) {
+      job = { ...job, options: { ...job.options, rowBudgetWorlds: job.worlds.length } };
+    }
     if (!this.usesWorkers()) {
       // 1 核 / 不支持 Worker：主线程内联（异步任务，保证页面不假死）
       await Promise.resolve();
@@ -252,6 +261,7 @@ export class WorkerPool {
           encodeMs: inline.timing.encodeMs,
           nnMs: inline.timing.nnMs,
         },
+        rowsUsed: inline.rowsUsed,
         candidateTerminalWorlds: inline.candidateTerminalWorlds,
         terminalLeaves: inline.terminalLeaves,
         maxPly: inline.maxPly,
@@ -322,8 +332,31 @@ export class WorkerPool {
         rootActions: job.rootActions,
         worlds: chunk,
         params: job.params,
-        options: job.options,
+        options: serializableSearchOptions(job.options),
       });
     });
   }
+}
+
+/**
+ * Phase 6.5：Worker 可结构化克隆的搜索选项（去掉函数字段 now / wallNow / rng 与 worlds）。
+ * - deadline（绝对时间戳）**保留**：所有分块共用同一全局截止（Worker 内用本地 now + Date.now 换算）；
+ * - Worker 内 `now` 缺省 performance.now、`wallNow` 缺省 Date.now，均为线程本地可用时钟。
+ */
+export function serializableSearchOptions(options: DanZeroSearchOptions): DanZeroSearchOptions {
+  const out: {
+    useMinusOneForPassOnly?: boolean;
+    disableAlphaBeta?: boolean;
+    forceQuick?: boolean;
+    deadline?: number;
+    rowBudgetWorlds?: number;
+  } = {};
+  if (options.useMinusOneForPassOnly !== undefined) {
+    out.useMinusOneForPassOnly = options.useMinusOneForPassOnly;
+  }
+  if (options.disableAlphaBeta !== undefined) out.disableAlphaBeta = options.disableAlphaBeta;
+  if (options.forceQuick !== undefined) out.forceQuick = options.forceQuick;
+  if (options.deadline !== undefined) out.deadline = options.deadline;
+  if (options.rowBudgetWorlds !== undefined) out.rowBudgetWorlds = options.rowBudgetWorlds;
+  return out;
 }

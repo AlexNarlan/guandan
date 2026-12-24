@@ -43,6 +43,8 @@ const D1_PARAMS = {
   budgetMs: 1_000_000_000,
   nodeBudget: 100_000,
   terminalUpgradeWeight: 1,
+  // 保持 E5 基线可复现：显式关闭 6.5 行预算（只按 nodeBudget + budgetMs 的确定性口径）
+  rowBudget: undefined,
 };
 
 function makeConfig(dealCount: number, samples: number, oracle: boolean): DuelConfig {

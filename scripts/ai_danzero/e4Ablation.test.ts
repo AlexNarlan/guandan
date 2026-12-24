@@ -36,6 +36,8 @@ const SEARCH_PARAMS = {
   budgetMs: 1_000_000_000,
   nodeBudget: NODE_BUDGET,
   terminalUpgradeWeight: TERMINAL_WEIGHT,
+  // 保持 E4 基线可复现：显式关闭 6.5 行预算（只按 nodeBudget + budgetMs 的确定性口径）
+  rowBudget: undefined,
 };
 
 function baseConfig(): DuelConfig {

@@ -41,6 +41,8 @@ function makeConfig(terminalWeight: number): DuelConfig {
       budgetMs: 1_000_000_000,
       nodeBudget: NODE_BUDGET,
       terminalUpgradeWeight: terminalWeight,
+      // 保持 E3 基线可复现：显式关闭 6.5 行预算（只按 nodeBudget + budgetMs 的确定性口径）
+      rowBudget: undefined,
     },
     newMasterUseMinusOneForPassOnly: true,
     oldMasterUseMinusOneForPassOnly: true,

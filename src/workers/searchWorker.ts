@@ -65,6 +65,7 @@ interface WorkerChunkResultMessage {
       readonly encodeMs: number;
       readonly nnMs: number;
     };
+    readonly rowsUsed?: number;
     // E2 探针（与 DistributedChunkResult 一致）
     readonly candidateTerminalWorlds?: readonly number[];
     readonly terminalLeaves?: number;
@@ -121,6 +122,7 @@ scope.addEventListener('message', (event: MessageEvent) => {
           encodeMs: chunk.timing.encodeMs,
           nnMs: chunk.timing.nnMs,
         },
+        rowsUsed: chunk.rowsUsed,
         candidateTerminalWorlds: chunk.candidateTerminalWorlds,
         terminalLeaves: chunk.terminalLeaves,
         maxPly: chunk.maxPly,

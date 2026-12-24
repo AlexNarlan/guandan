@@ -64,7 +64,8 @@ function observationOf(hand: readonly string[], level: '2'): Observation {
 }
 
 function quickParams(overrides: Partial<DanZeroSearchParameters> = {}): DanZeroSearchParameters {
-  return { ...searchParametersForTier('deep'), samples: 1, budgetMs: 2000, nodeBudget: 200, ...overrides };
+  // rowBudget: undefined → 本文件按「只测 nodeBudget + budgetMs」的旧语义验证；行预算另有专测（DanZeroSearchBudget.test.ts）
+  return { ...searchParametersForTier('deep'), samples: 1, budgetMs: 2000, nodeBudget: 200, rowBudget: undefined, ...overrides };
 }
 
 function seedRng(obs: Observation, params: DanZeroSearchParameters): Rng {
@@ -140,7 +141,7 @@ describe('决策合法性', () => {
     const belief = new Belief(DEFAULT_AI_CONFIG).update(obs);
     const legalInfo = legalCombos(obs.hand, obs.level, null);
     const result = decideSearch(obs, belief, MODEL, 'balanced', 'tactical', {
-      params: { ...searchParametersForTier('balanced'), tacticalQCloseMargin: 0, samples: 1, budgetMs: 2000 },
+      params: { ...searchParametersForTier('balanced'), tacticalQCloseMargin: 0, samples: 1, budgetMs: 2000, rowBudget: undefined },
     });
     expect(result.mode).toBe('quick');
     expect(result.timing.totalMs).toBeGreaterThanOrEqual(0);
@@ -300,6 +301,7 @@ describe('团队安全底线 H6 / H7（不炸队友 / 领出禁炸）', () => {
       tacticalQCloseMargin: 0,
       samples: 1,
       budgetMs: 2000,
+      rowBudget: undefined,
     };
     const legalInfo = legalCombos(obs.hand, obs.level, obs.lastPlay);
     const safe = applyTeamSafetyRules(obs, legalInfo.combos);

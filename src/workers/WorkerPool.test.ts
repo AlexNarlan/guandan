@@ -27,6 +27,7 @@ import type { DanZeroSearchParameters } from '../core/ai_danzero/DanZeroSearchEn
 import {
   clampCores,
   mergeChunkResults,
+  serializableSearchOptions,
   splitWorlds,
   supportsWorkers,
   WorkerPool,
@@ -67,7 +68,7 @@ function setup(): Scenario {
   });
   const belief = new Belief(DEFAULT_AI_CONFIG).update(obs);
   // 预算按块独立计量：要让「分块汇总」与「单线程全量」逐位一致，必须保证整批世界都不触发预算截断。
-  // 故这里关掉残局无限加深（endgame: false）并给足 nodeBudget / budgetMs。
+  // 故这里关掉残局无限加深（endgame: false）并给足 nodeBudget / budgetMs，同时关闭行预算（rowBudget）。
   const params: DanZeroSearchParameters = {
     ...searchParametersForTier('deep'),
     samples: 6,
@@ -75,6 +76,7 @@ function setup(): Scenario {
     endgame: false,
     budgetMs: 10_000,
     nodeBudget: 5_000,
+    rowBudget: undefined,
   };
   const rng: Rng = mulberry32(seedForObservation(obs, params.baseSeed));
   const worlds: HiddenHands[] = [];
@@ -230,4 +232,67 @@ describe('跨核分发汇总与单线程一致（注入式伪调度）', () => {
   it('supportsWorkers 在本机（Node）返回布尔能力探针', () => {
     expect(typeof supportsWorkers()).toBe('boolean');
   });
+
+  it('Phase 6.5：serializableSearchOptions 去掉函数字段（now/wallNow/rng/worlds），保留 deadline 与行预算世界数', () => {
+    const stripped = serializableSearchOptions({
+      now: () => 1,
+      wallNow: () => Date.now(),
+      rng: mulberry32(1),
+      worlds: [],
+      useMinusOneForPassOnly: true,
+      disableAlphaBeta: false,
+      forceQuick: true,
+      deadline: 123456,
+      rowBudgetWorlds: 24,
+    });
+    expect(stripped).toEqual({
+      useMinusOneForPassOnly: true,
+      disableAlphaBeta: false,
+      forceQuick: true,
+      deadline: 123456,
+      rowBudgetWorlds: 24,
+    });
+    expect(Object.keys(stripped).sort()).toEqual([
+      'deadline',
+      'disableAlphaBeta',
+      'forceQuick',
+      'rowBudgetWorlds',
+      'useMinusOneForPassOnly',
+    ]);
+  });
+
+  it('Phase 6.5：runSearch 自动注入 rowBudgetWorlds（总世界数）→ 行预算按总世界均分', async () => {
+    const p = setup();
+    const params: DanZeroSearchParameters = { ...p.params, rowBudget: p.worlds.length * 5 };
+    const seen: number[] = [];
+    const dispatcher: ChunkDispatcher = async (chunk, job) => {
+      seen.push(job.options.rowBudgetWorlds ?? -1);
+      const r = evaluateSearchChunk(job.model, job.observation, chunk, job.rootActions, job.params, job.options);
+      return {
+        sums: [...r.sums],
+        counts: [...r.counts],
+        exploredNodes: r.exploredNodes,
+        sampledWorlds: r.sampledWorlds,
+        timing: r.timing,
+        rowsUsed: r.rowsUsed,
+        qStats: r.qStats,
+      };
+    };
+    const pool = new WorkerPool(WEIGHTS_BUFFER, 4, { dispatcher, forceDistributed: true, supported: true });
+    try {
+      const result = await pool.runSearch({
+        model: MODEL,
+        observation: p.obs,
+        rootActions: p.root,
+        worlds: p.worlds,
+        params,
+        options: {},
+      });
+      // 4 个分块，每块都收到「总世界数」= 6（不是本块 1~2 个）
+      expect(seen).toEqual([6, 6, 6, 6]);
+      expect(result.rowsUsed ?? 0).toBeGreaterThan(0);
+    } finally {
+      pool.dispose();
+    }
+  }, 60_000);
 });

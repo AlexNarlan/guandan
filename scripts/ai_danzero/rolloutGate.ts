@@ -162,6 +162,8 @@ function collectSearchDecisionPoints(
     ...searchParametersForTier('balanced'),
     budgetMs: 1_000_000_000,
     nodeBudget: 11,
+    // 保持 5.5 门复现：显式关闭 6.5 行预算（只按 nodeBudget + budgetMs 的确定性口径）
+    rowBudget: undefined,
   };
   const make = (seat: Seat): Agent => {
     const inner = new DanZeroSearchAgent({
@@ -363,6 +365,7 @@ export function runRolloutGateDeals(
   const params: DanZeroSearchParameters = {
     ...searchParametersForTier('balanced'),
     topM: Math.max(3, config.topK),
+    rowBudget: undefined,
   };
   const samples: RolloutGateSample[] = [];
   const target = Math.max(1, config.maxPointsPerDeal);

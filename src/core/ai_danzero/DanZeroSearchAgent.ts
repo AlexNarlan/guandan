@@ -20,7 +20,7 @@ import { Belief } from '../ai_v2/belief';
 import { HeuristicAgent } from '../ai_v2/decision';
 import type { Agent, AgentAction, Card, Combo, Observation } from '../ai_v2/types';
 import { DanZeroModel } from './DanZeroModel';
-import { decideSearch } from './DanZeroSearchEngine';
+import { decideSearch, decideSearchWithPool, searchParametersForTier } from './DanZeroSearchEngine';
 import type {
   DanZeroDepthTier,
   DanZeroSearchOptions,
@@ -28,6 +28,7 @@ import type {
   DanZeroSearchResult,
   DanZeroTriggerMode,
 } from './DanZeroSearchEngine';
+import type { WorkerPool } from '../../workers/WorkerPool';
 
 export interface DanZeroSearchAgentOptions {
   /** 已加载的 DanZero 模型（训练权重） */
@@ -51,6 +52,19 @@ export interface DanZeroSearchAgentOptions {
   readonly useMinusOneForPassOnly?: boolean;
   /** 仅基准/消融用（E4）：强制走单步直觉、不触发树搜索（= 旧大师 + H6/H7 臂）；默认 false */
   readonly forceQuick?: boolean;
+  /**
+   * Phase 6.5：多核调度池（可选）。提供时 `chooseActionAsync` 走 `decideSearchWithPool`
+   * （K 世界经 WorkerPool 跨核分发）；同步 `chooseAction` 始终单线程（保留作回退）。
+   */
+  readonly pool?: WorkerPool | null;
+}
+
+/** chooseActionAsync 的可选覆盖 */
+export interface DanZeroSearchAsyncOptions {
+  /** 本步全局截止（绝对时间戳 epoch ms；缺省 Date.now() + params.budgetMs） */
+  readonly deadline?: number;
+  /** 本步预算（毫秒；缺省 params.budgetMs，仅用于推导 deadline） */
+  readonly budgetMs?: number;
 }
 
 export class DanZeroSearchAgent implements Agent {
@@ -64,6 +78,7 @@ export class DanZeroSearchAgent implements Agent {
   private readonly now: (() => number) | undefined;
   private readonly useMinusOneForPassOnly: boolean | undefined;
   private readonly forceQuick: boolean;
+  private pool: WorkerPool | null;
   private belief: Belief;
   private lastResult: DanZeroSearchResult | null = null;
 
@@ -77,6 +92,7 @@ export class DanZeroSearchAgent implements Agent {
     this.now = options.now;
     this.useMinusOneForPassOnly = options.useMinusOneForPassOnly;
     this.forceQuick = options.forceQuick === true;
+    this.pool = options.pool ?? null;
     this.fallback = new HeuristicAgent({
       config: this.config,
       name: `${this.name}-tribute`,
@@ -114,6 +130,54 @@ export class DanZeroSearchAgent implements Agent {
       this.tier,
       this.triggerMode,
       options,
+    );
+    this.lastResult = result;
+    return result.action;
+  }
+
+  /** 运行时挂载 / 卸载多核池（Phase 6.5；null = 不跨核，async 路径走主线程内联） */
+  setPool(pool: WorkerPool | null): void {
+    this.pool = pool;
+  }
+
+  /**
+   * 异步决策（Phase 6.5）：与 `chooseAction` 同一套决策逻辑（同一 Belief / 参数 / 编码口径），
+   * 但 K 世界评估经 `WorkerPool` 跨核分发（`decideSearchWithPool`），并带**全局截止**：
+   * deadline（绝对时间戳）在进入时确定一次，所有分块共用 → 多核不会把单步搜索量放大 N 倍，
+   * 主线程仅做轻量汇总，不随世界数阻塞（页面永不假死）。
+   *
+   * - 无 pool / 不支持 Worker 时：`WorkerPool` 自动降级主线程内联（仍有 await 让出事件循环）；
+   * - 同步 `chooseAction` 保留作回退（行为与历史逐位一致）。
+   */
+  async chooseActionAsync(
+    observation: Observation,
+    legal: readonly Combo[],
+    canPass: boolean,
+    options: DanZeroSearchAsyncOptions = {},
+  ): Promise<AgentAction> {
+    if (legal.length === 0) {
+      if (canPass) return 'pass';
+      throw new Error('DanZeroSearchAgent: legal 为空且不允许 pass，无法行动');
+    }
+    this.belief.update(observation);
+    const params = this.params ?? searchParametersForTier(this.tier);
+    const budgetMs = options.budgetMs ?? params.budgetMs;
+    const deadline = options.deadline ?? Date.now() + Math.max(0, budgetMs);
+    const searchOptions: DanZeroSearchOptions = {
+      params: this.params,
+      now: this.now,
+      useMinusOneForPassOnly: this.useMinusOneForPassOnly,
+      forceQuick: this.forceQuick,
+      deadline,
+    };
+    const result = await decideSearchWithPool(
+      observation,
+      this.belief,
+      this.model,
+      this.tier,
+      this.triggerMode,
+      this.pool,
+      searchOptions,
     );
     this.lastResult = result;
     return result.action;

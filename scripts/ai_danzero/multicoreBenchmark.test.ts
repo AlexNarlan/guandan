@@ -37,6 +37,12 @@ const WEIGHTS_BUFFER: ArrayBuffer = Uint8Array.from(readFileSync(WEIGHTS_PATH)).
 const MODEL = new DanZeroModel(readFileSync(WEIGHTS_PATH));
 const CORE_LADDER = [1, 2, 4] as const;
 
+/** B 段「生产深算档默认预算」：保持 6.5 之前口径（每块按 budgetMs 计量，不叠加行预算） */
+const DEEP_DEFAULT_PARAMS: DanZeroSearchParameters = {
+  ...searchParametersForTier('deep'),
+  rowBudget: undefined,
+};
+
 /** 固定工作量深搜：K=16 世界 × D=3 × Top3，预算放开到不会截断（四核工作量完全相同） */
 const FIXED_WORK_PARAMS: DanZeroSearchParameters = {
   ...searchParametersForTier('deep'),
@@ -46,6 +52,8 @@ const FIXED_WORK_PARAMS: DanZeroSearchParameters = {
   endgame: false,
   nodeBudget: 1_000_000,
   budgetMs: 1_000_000,
+  // 保持原「固定工作量深搜」口径（不叠加 6.5 行预算）：四核工作量完全相同
+  rowBudget: undefined,
 };
 
 interface CoreRun {
@@ -182,10 +190,10 @@ describe('DanZero 树搜索多核加速比压测（固定复杂中局：打 A / 
     const productionRuns: CoreRun[] = [];
     for (const cores of CORE_LADDER) {
       productionRuns.push(
-        await measureCores(cores, searchParametersForTier('deep'), workerScript, 2),
+        await measureCores(cores, DEEP_DEFAULT_PARAMS, workerScript, 2),
       );
     }
-    const deepDefault = searchParametersForTier('deep');
+    const deepDefault = DEEP_DEFAULT_PARAMS;
 
     console.log(
       [
