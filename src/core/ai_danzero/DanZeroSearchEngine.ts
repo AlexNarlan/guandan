@@ -154,16 +154,16 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
         rowBudget: 64,
-        // Phase 7 rollout 改判层（层 2）：残局（总余牌 ≤ 20）用真实升级分重排 Top 根候选
-        rolloutTotalCards: 20,
+        // Phase 7 rollout 改判层（层 2）：残局（总余牌 ≤ 30）用真实升级分重排 Top 根候选
+        // 扫描（2000 局 C7 vs B，WASM）：窗口 20/预算 700 +0.098 [0.078,0.117]；
+        // 窗口 20/Top4/1000 +0.099 [0.079,0.118]（≈无收益）；窗口 30/预算 1200 **+0.175 [0.144,0.206]**（胜率 51.3%）
+        rolloutTotalCards: 30,
         rolloutWorlds: 16,
         rolloutCandidates: 3,
         rolloutMinWorlds: 16,
         rolloutMarginSE: 1.5,
         rolloutMaxActions: 200,
-        // Phase 7 验收调参：250ms 时残局 rollout 经常跑不满 16 世界（极少提交）；700ms 提交率 10.4% 且
-        // C7 vs B 净升级分 +0.098 [+0.078,+0.117]（250ms 为 +0.067 [+0.051,+0.082]）
-        rolloutBudgetMs: 700,
+        rolloutBudgetMs: 1200,
       };
     case 'deep':
       return {
@@ -180,14 +180,14 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
         rowBudget: 128,
-        // Phase 7 rollout 改判层（深算档窗口更宽）
-        rolloutTotalCards: 24,
+        // Phase 7 rollout 改判层（深算档：窗口与 balanced 一致，世界数/预算更高；未单独验收）
+        rolloutTotalCards: 30,
         rolloutWorlds: 24,
         rolloutCandidates: 3,
         rolloutMinWorlds: 16,
         rolloutMarginSE: 1.5,
         rolloutMaxActions: 250,
-        rolloutBudgetMs: 900,
+        rolloutBudgetMs: 1600,
       };
   }
 }
@@ -1277,6 +1277,9 @@ function runRolloutLayer(
   params: DanZeroSearchParameters,
   options: DanZeroSearchOptions,
 ): RolloutLayerResult | null {
+  // rollout 层需要 wasm 后端的吞吐：实测 JS 后端在 1200ms 预算内只跑 ~7/16 世界（永远达不到提交门槛，
+  // 纯耗预算）→ JS 后端自动禁用本层（回落旧路径），生产启用 rollout 层须配 wasm 后端。
+  if (model.backend === 'js') return null;
   const nnTop1 = rootInfo.nnTop1Action;
   if (nnTop1 === null || rootInfo.actions.length === 0) return null;
   const nnTop1Key = stableActionKey(nnTop1);

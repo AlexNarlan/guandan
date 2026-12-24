@@ -34,13 +34,15 @@ function envNumber(name: string, fallback: number): number {
 
 const FIXTURES = envNumber('P7LAT_FIXTURES', 24);
 const REPEATS = envNumber('P7LAT_REPEATS', 3);
-/** rollout 层预算覆盖（ms）；缺省 = 档位默认（balanced=250） */
+/** rollout 层预算覆盖（ms）；缺省 = 档位默认（balanced 当前 1200） */
 const BUDGET_ENV = envNumber('P7LAT_BUDGET', 0);
-const BUDGET = BUDGET_ENV > 0 ? BUDGET_ENV : 250;
 const PARAMS = {
   ...searchParametersForTier('balanced'),
   ...(BUDGET_ENV > 0 ? { rolloutBudgetMs: BUDGET_ENV } : {}),
 };
+const BUDGET = PARAMS.rolloutBudgetMs ?? 1200;
+/** 取样残局窗口：默认跟随档位 rolloutTotalCards（balanced 当前 30） */
+const SAMPLE_WINDOW = envNumber('P7LAT_WINDOW', PARAMS.rolloutTotalCards ?? 20);
 const WEIGHTS_PATH = resolve(process.cwd(), 'public/models/danzero_weights.bin');
 const KERNEL_PATH = resolve(process.cwd(), 'src/core/ai_danzero/wasm/danzero_kernel.wasm');
 const WEIGHTS = readFileSync(WEIGHTS_PATH);
@@ -81,7 +83,7 @@ function endgameObservation(seed: number, model: DanZeroModel): Observation | nu
     const actionCount = legal.combos.length + (legal.canPass ? 1 : 0);
     const noFinisher = legal.combos.every((c) => c.size < obs.hand.length);
     const hasNonBomb = legal.combos.some((c) => !isBombClass(c));
-    if (total <= 20 && actionCount >= 2 && obs.hand.length >= 2 && noFinisher && hasNonBomb) {
+    if (total <= SAMPLE_WINDOW && actionCount >= 2 && obs.hand.length >= 2 && noFinisher && hasNonBomb) {
       return obs;
     }
     const action = agents[rel].chooseAction(obs, legal.combos, legal.canPass);
