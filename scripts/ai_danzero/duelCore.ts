@@ -42,6 +42,8 @@ import { makeDeals } from '../ai-v2/m6Tuner';
 import type { TuneDeal } from '../ai-v2/m6Tuner';
 import { judgeFork, summarizeReferee } from './referee';
 import type { RefereeContext, RefereeFork, RefereeSummary } from './referee';
+import { wrapAgentWithQProbe } from './qProbe';
+import type { QProbeSink } from './qProbe';
 
 export const DEAL_SEED_BASE = 20261221;
 export const TUNED_JSON_PATH = resolve(process.cwd(), 'src/core/ai_v2/tunedParams.json');
@@ -82,6 +84,16 @@ export interface DuelConfig {
   readonly refereeMaxPerGame?: number;
   /** E2 改判裁判：每隔几副开一次（缺省 1 = 每副都开；>1 用于抽样控制成本） */
   readonly refereeEveryNthDeal?: number;
+  /** E2c：是否做 Q 校准采样（每次决策额外一次全候选前向，只记录不改行为） */
+  readonly qCalibration?: boolean;
+}
+
+/** E2c：单局 Q 校准样本（可跨 worker 结构化克隆） */
+export interface QCalibData {
+  readonly maxQ: readonly number[];
+  readonly chosenQ: readonly number[];
+  readonly realized: readonly number[];
+  readonly seat: readonly number[];
 }
 
 export interface SideTiming {
@@ -427,6 +439,8 @@ export interface GameOutcome {
   readonly probe?: ProbeGameData;
   /** E2 改判裁判：本局改判点的 refDelta 列表（未启用/无改判时缺省） */
   readonly refereeDeltas?: readonly number[];
+  /** E2c Q 校准样本（qCalibration=true 时提供） */
+  readonly qCalib?: QCalibData;
 }
 
 /** 跑一局并返回结构化结果（进度 / 统计全部在主线程聚合） */
@@ -447,48 +461,58 @@ export function runDuelGame(
   const seq: ActionSeqCounter = { count: 0 };
   const probeCollector = config.collectProbe === false ? null : newProbeCollector();
   const forks: RefereeFork[] = [];
+  const qSink: QProbeSink | null = config.qCalibration ? { samples: [] } : null;
   const makeAgent = (seat: Seat): Agent => {
+    let agent: Agent;
+    let qFlag: boolean | undefined;
     if (newSeats.includes(seat)) {
       if (oldVsOld) {
         // D1 口径影响评估：两端都是旧大师（纯 argmax），只是编码口径不同
-        return timedAgent(
+        qFlag = oldVsOld.firstUseMinusOneForPassOnly;
+        agent = timedAgent(
           new DanZeroAgent({
             model: assets.model,
             config: assets.duelConfig,
-            useMinusOneForPassOnly: oldVsOld.firstUseMinusOneForPassOnly,
+            useMinusOneForPassOnly: qFlag,
             name: `old-first-${seat}`,
           }),
           newTimer,
           seq,
         );
+      } else {
+        qFlag = config.newMasterUseMinusOneForPassOnly;
+        agent = timedSearchAgent(
+          new DanZeroSearchAgent({
+            model: assets.model,
+            config: assets.duelConfig,
+            tier: config.newMasterTier,
+            triggerMode: config.newMasterTrigger,
+            params: config.newMasterParams,
+            useMinusOneForPassOnly: qFlag,
+            name: `new-master-${seat}`,
+          }),
+          newTimer,
+          newModes,
+          { seq, probe: probeCollector, forks },
+        );
       }
-      return timedSearchAgent(
-        new DanZeroSearchAgent({
+    } else {
+      qFlag = oldVsOld
+        ? oldVsOld.secondUseMinusOneForPassOnly
+        : config.oldMasterUseMinusOneForPassOnly;
+      agent = timedAgent(
+        new DanZeroAgent({
           model: assets.model,
           config: assets.duelConfig,
-          tier: config.newMasterTier,
-          triggerMode: config.newMasterTrigger,
-          params: config.newMasterParams,
-          useMinusOneForPassOnly: config.newMasterUseMinusOneForPassOnly,
-          name: `new-master-${seat}`,
+          useMinusOneForPassOnly: qFlag,
+          name: `old-master-${seat}`,
         }),
-        newTimer,
-        newModes,
-        { seq, probe: probeCollector, forks },
+        oldTimer,
+        seq,
       );
     }
-    return timedAgent(
-      new DanZeroAgent({
-        model: assets.model,
-        config: assets.duelConfig,
-        useMinusOneForPassOnly: oldVsOld
-          ? oldVsOld.secondUseMinusOneForPassOnly
-          : config.oldMasterUseMinusOneForPassOnly,
-        name: `old-master-${seat}`,
-      }),
-      oldTimer,
-      seq,
-    );
+    if (qSink) return wrapAgentWithQProbe(agent, seat, assets.model, qFlag, qSink);
+    return agent;
   };
   const agents: Record<Seat, Agent> = {
     0: makeAgent(0),
@@ -521,6 +545,23 @@ export function runDuelGame(
     refereeDeltas = deltas;
   }
 
+  // E2c Q 校准：把每个决策的符号升级分（该座位所在队胜 +upgrade / 负 −upgrade）与 Q 对齐
+  let qCalib: QCalibData | undefined;
+  if (qSink && qSink.samples.length > 0) {
+    const winnerParity = outcome.ranking.first % 2;
+    const maxQ: number[] = [];
+    const chosenQ: number[] = [];
+    const realized: number[] = [];
+    const seatArr: number[] = [];
+    for (const sample of qSink.samples) {
+      maxQ.push(sample.maxQ);
+      chosenQ.push(sample.chosenQ);
+      realized.push(sample.seat % 2 === winnerParity ? outcome.ranking.upgrade : -outcome.ranking.upgrade);
+      seatArr.push(sample.seat);
+    }
+    qCalib = { maxQ, chosenQ, realized, seat: seatArr };
+  }
+
   return {
     dealIndex,
     roundIndex,
@@ -533,6 +574,7 @@ export function runDuelGame(
     oldViolations: collectViolations(outcome.playHistory, oldSeats),
     probe: probeCollector ? finalizeProbe(probeCollector) : undefined,
     refereeDeltas,
+    qCalib,
   };
 }
 
