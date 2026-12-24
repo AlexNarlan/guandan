@@ -86,6 +86,10 @@ export interface DuelConfig {
   readonly refereeEveryNthDeal?: number;
   /** E2c：是否做 Q 校准采样（每次决策额外一次全候选前向，只记录不改行为） */
   readonly qCalibration?: boolean;
+  /** E4 消融：第一臂（南/北侧）强制走“单步直觉 + H6/H7”（= 旧大师 + H 规则，搜索关闭） */
+  readonly newMasterForceQuick?: boolean;
+  /** E4 消融：第二臂（东/西侧）改用 DanZeroSearchAgent(forceQuick) 而不是纯 DanZeroAgent */
+  readonly oldMasterForceQuick?: boolean;
 }
 
 /** E2c：单局 Q 校准样本（可跨 worker 结构化克隆） */
@@ -462,6 +466,7 @@ export function runDuelGame(
   const probeCollector = config.collectProbe === false ? null : newProbeCollector();
   const forks: RefereeFork[] = [];
   const qSink: QProbeSink | null = config.qCalibration ? { samples: [] } : null;
+  const oldArmModes = emptyModes(); // E4：第二臂用 search(forceQuick) 时的模式计数（不参与汇总）
   const makeAgent = (seat: Seat): Agent => {
     let agent: Agent;
     let qFlag: boolean | undefined;
@@ -489,6 +494,7 @@ export function runDuelGame(
             triggerMode: config.newMasterTrigger,
             params: config.newMasterParams,
             useMinusOneForPassOnly: qFlag,
+            forceQuick: config.newMasterForceQuick === true,
             name: `new-master-${seat}`,
           }),
           newTimer,
@@ -500,16 +506,35 @@ export function runDuelGame(
       qFlag = oldVsOld
         ? oldVsOld.secondUseMinusOneForPassOnly
         : config.oldMasterUseMinusOneForPassOnly;
-      agent = timedAgent(
-        new DanZeroAgent({
-          model: assets.model,
-          config: assets.duelConfig,
-          useMinusOneForPassOnly: qFlag,
-          name: `old-master-${seat}`,
-        }),
-        oldTimer,
-        seq,
-      );
+      if (config.oldMasterForceQuick === true) {
+        // E4：第二臂 = DanZeroSearchAgent(forceQuick)（旧大师 + H6/H7）
+        agent = timedSearchAgent(
+          new DanZeroSearchAgent({
+            model: assets.model,
+            config: assets.duelConfig,
+            tier: config.newMasterTier,
+            triggerMode: config.newMasterTrigger,
+            params: config.newMasterParams,
+            useMinusOneForPassOnly: qFlag,
+            forceQuick: true,
+            name: `oldH-${seat}`,
+          }),
+          oldTimer,
+          oldArmModes,
+          { seq },
+        );
+      } else {
+        agent = timedAgent(
+          new DanZeroAgent({
+            model: assets.model,
+            config: assets.duelConfig,
+            useMinusOneForPassOnly: qFlag,
+            name: `old-master-${seat}`,
+          }),
+          oldTimer,
+          seq,
+        );
+      }
     }
     if (qSink) return wrapAgentWithQProbe(agent, seat, assets.model, qFlag, qSink);
     return agent;

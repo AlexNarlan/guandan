@@ -277,6 +277,11 @@ export interface DanZeroSearchOptions {
    * 用于校验「带剪枝 ≡ 不带剪枝」的结果一致性。默认 false，生产路径不使用。
    */
   readonly disableAlphaBeta?: boolean;
+  /**
+   * 仅基准/消融用（E4）：强制走「单步直觉」路径（不触发树搜索），但保留 H6/H7 与编码口径，
+   * 即「旧大师 + H 规则」的等价臂。默认 false。
+   */
+  readonly forceQuick?: boolean;
 }
 
 /** 把搜索选项里的编码口径转成 encodeState 的第 3 个参数（缺省 undefined = 跟随全局开关） */
@@ -1152,6 +1157,7 @@ function preSearch(
   now: () => number,
   start: number,
   encodeOptions?: DanZeroEncodeOptions,
+  forceQuick = false,
 ): DanZeroSearchResult | null {
   const legalInfo = legalCombos(observation.hand, observation.level, observation.lastPlay);
   if (legalInfo.combos.length === 0) {
@@ -1207,13 +1213,15 @@ function preSearch(
     safeCombos.length > 0 ? safeCombos : legalInfo.combos,
     legalInfo.canPass,
   );
-  let shouldDeep = triggerMode === 'always';
+  let shouldDeep = !forceQuick && triggerMode === 'always';
   let scores: Float32Array | null = null;
   if (!shouldDeep) {
     // 战术触发判定与单步直觉共用同一份 Q：只做一次批量前向
     scores = scoreCandidates(model, observation, safeCandidates, encodeOptions);
-    const closeQ = scoresAreClose(scores, params.tacticalQCloseMargin);
-    shouldDeep = shouldTriggerDeepSearch(observation, params, closeQ);
+    if (!forceQuick) {
+      const closeQ = scoresAreClose(scores, params.tacticalQCloseMargin);
+      shouldDeep = shouldTriggerDeepSearch(observation, params, closeQ);
+    }
   }
   if (!shouldDeep && scores !== null) {
     const chosen = pickArgmax(safeCandidates, scores);
@@ -1296,6 +1304,7 @@ export function decideSearch(
     now,
     start,
     encodeOptionsOf(options),
+    options.forceQuick === true,
   );
   if (pre !== null) return pre;
   const full = runFullSearch(model, observation, belief, params, options);
@@ -1336,6 +1345,7 @@ export async function decideSearchWithPool(
     now,
     start,
     encodeOptionsOf(options),
+    options.forceQuick === true,
   );
   if (pre !== null) return Promise.resolve(pre);
   const rng = options.rng ?? mulberry32(seedForObservation(observation, params.baseSeed));

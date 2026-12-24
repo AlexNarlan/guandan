@@ -49,6 +49,8 @@ export interface DanZeroSearchAgentOptions {
    * 缺省 undefined = 跟随全局开关（当前默认 true = 哨兵）。
    */
   readonly useMinusOneForPassOnly?: boolean;
+  /** 仅基准/消融用（E4）：强制走单步直觉、不触发树搜索（= 旧大师 + H6/H7 臂）；默认 false */
+  readonly forceQuick?: boolean;
 }
 
 export class DanZeroSearchAgent implements Agent {
@@ -61,6 +63,7 @@ export class DanZeroSearchAgent implements Agent {
   private readonly params: DanZeroSearchParameters | undefined;
   private readonly now: (() => number) | undefined;
   private readonly useMinusOneForPassOnly: boolean | undefined;
+  private readonly forceQuick: boolean;
   private belief: Belief;
   private lastResult: DanZeroSearchResult | null = null;
 
@@ -73,6 +76,7 @@ export class DanZeroSearchAgent implements Agent {
     this.params = options.params;
     this.now = options.now;
     this.useMinusOneForPassOnly = options.useMinusOneForPassOnly;
+    this.forceQuick = options.forceQuick === true;
     this.fallback = new HeuristicAgent({
       config: this.config,
       name: `${this.name}-tribute`,
@@ -101,6 +105,7 @@ export class DanZeroSearchAgent implements Agent {
       params: this.params,
       now: this.now,
       useMinusOneForPassOnly: this.useMinusOneForPassOnly,
+      forceQuick: this.forceQuick,
     };
     const result = decideSearch(
       observation,
