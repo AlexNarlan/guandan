@@ -33,6 +33,7 @@ import type {
   TeamId,
 } from '../ai_v2/types';
 import { DanZeroModel } from './DanZeroModel';
+import type { MatchEquityState, MatchEquityTable } from './MatchEquity';
 import { encodeAction, encodeState } from './DanZeroEncoder';
 import type { DanZeroEncodeOptions } from './DanZeroEncoder';
 import type { WorkerPool } from '../../workers/WorkerPool';
@@ -334,6 +335,17 @@ export interface DanZeroSearchResult {
   readonly candidateMeanScores?: readonly number[];
 }
 
+/**
+ * Phase 7 权益化：rollout 终局收益改用「打完这局后的整场胜率」（`MatchEquityTable` 查表）。
+ * 仅在 rollout 改判层生效（minimax 路径不使用）；未提供时保持 ±1/2/3 净升级分口径（向后兼容）。
+ */
+export interface DanZeroMatchEquityContext {
+  /** 权益表（实现 `afterRound` 即可；`value` 可省略，测试可用桩表） */
+  readonly table: Pick<MatchEquityTable, 'afterRound'> & Partial<Pick<MatchEquityTable, 'value'>>;
+  /** 本局视角状态：我方级数 / 对方级数 / 是否打我方的级牌（相对决策者） */
+  readonly state: MatchEquityState;
+}
+
 export interface DanZeroSearchOptions {
   /** 时钟（缺省 performance.now，可注入便于测试） */
   readonly now?: () => number;
@@ -377,6 +389,11 @@ export interface DanZeroSearchOptions {
    * 缺省 = 本次 evaluateSearchChunk 传入的世界数。
    */
   readonly rowBudgetWorlds?: number;
+  /**
+   * Phase 7 权益化（可选的 rollout 终局收益）：提供时 rollout 终局返回值 = 该局结束后的整场胜率（0..1），
+   * 替代 ±1/2/3 净升级分；不提供时保持旧口径。
+   */
+  readonly matchEquity?: DanZeroMatchEquityContext;
 }
 
 /** 把搜索选项里的编码口径转成 encodeState 的第 3 个参数（缺省 undefined = 跟随全局开关） */
@@ -1338,7 +1355,17 @@ function runRolloutLayer(
         leading: false,
       });
     }
-    return sim.terminalValue();
+    const terminal = sim.terminalValue();
+    if (terminal === null) return null;
+    // Phase 7 权益化：若提供了整场权益上下文，终局收益 = 本局结束后的整场胜率（0..1），
+    // 替代 ±1/2/3 净升级分（layer 1 保底 / 提交门槛 / 选优全部自动改用权益尺度）。
+    const equity = options.matchEquity;
+    if (equity !== undefined) {
+      const winner = terminal > 0 ? 'me' : 'opp';
+      const upgrade = Math.min(3, Math.max(1, Math.round(Math.abs(terminal)))) as 1 | 2 | 3;
+      return equity.table.afterRound(equity.state, winner, upgrade).equity;
+    }
+    return terminal;
   };
 
   const sums = new Array<number>(candidates.length).fill(0);

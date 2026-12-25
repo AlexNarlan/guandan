@@ -259,3 +259,19 @@ export class MatchEquityTable {
 export function createMatchEquityTable(options?: MatchEquityOptions): MatchEquityTable {
   return new MatchEquityTable(options);
 }
+
+/** 从搜索/Agent 的 Observation 推导权益表状态（观察者视角）；无 teamLevels 时返回 null */
+export function matchEquityStateOf(observation: {
+  readonly level: Level;
+  readonly teamLevels?: {
+    readonly northSouth: Level;
+    readonly eastWest: Level;
+    readonly selfTeam: 'northSouth' | 'eastWest';
+  } | null;
+}): MatchEquityState | null {
+  const tl = observation.teamLevels;
+  if (!tl || !tl.selfTeam) return null;
+  const myLevel = tl.selfTeam === 'northSouth' ? tl.northSouth : tl.eastWest;
+  const oppLevel = tl.selfTeam === 'northSouth' ? tl.eastWest : tl.northSouth;
+  return { myLevel, oppLevel, activeIsMine: observation.level === myLevel };
+}

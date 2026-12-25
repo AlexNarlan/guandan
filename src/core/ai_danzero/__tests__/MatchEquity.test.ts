@@ -14,8 +14,10 @@ import {
   createMatchEquityTable,
   DEFAULT_UPGRADE_DISTRIBUTION,
   MatchEquityTable,
+  matchEquityStateOf,
 } from '../MatchEquity';
 import type { MatchEquityState } from '../MatchEquity';
+import { serializableSearchOptions } from '../../../workers/WorkerPool';
 
 const TABLE = createMatchEquityTable();
 
@@ -174,6 +176,48 @@ describe('MatchEquity — 对称性 / 单调性 / 边界', () => {
         }
       }
     }
+  });
+});
+
+describe('MatchEquity — Observation 上下文派生 & Worker 序列化', () => {
+  it('matchEquityStateOf：按观察者 selfTeam 取我方/对方级数；activeIsMine = 本局所打级数是否等于我方级数', () => {
+    const teamLevels = (selfTeam: 'northSouth' | 'eastWest') => ({
+      northSouth: '5' as const,
+      eastWest: 'Q' as const,
+      selfTeam,
+    });
+    expect(matchEquityStateOf({ level: 'Q', teamLevels: teamLevels('northSouth') })).toEqual({
+      myLevel: '5',
+      oppLevel: 'Q',
+      activeIsMine: false,
+    });
+    expect(matchEquityStateOf({ level: 'Q', teamLevels: teamLevels('eastWest') })).toEqual({
+      myLevel: 'Q',
+      oppLevel: '5',
+      activeIsMine: true,
+    });
+    // 同级时 activeIsMine = (level === myLevel)
+    expect(
+      matchEquityStateOf({
+        level: '7',
+        teamLevels: { northSouth: '7', eastWest: '7', selfTeam: 'northSouth' },
+      }),
+    ).toEqual({ myLevel: '7', oppLevel: '7', activeIsMine: true });
+    // 无 teamLevels（如还贡阶段简化观测）→ null（调用方回落 ±升级分口径）
+    expect(matchEquityStateOf({ level: 'Q' })).toBeNull();
+    expect(matchEquityStateOf({ level: 'Q', teamLevels: null })).toBeNull();
+  });
+
+  it('serializableSearchOptions 剥离 matchEquity（类实例/回调不可结构化克隆）', () => {
+    const stripped = serializableSearchOptions({
+      useMinusOneForPassOnly: true,
+      matchEquity: {
+        table: TABLE,
+        state: { myLevel: 'A', oppLevel: 'K', activeIsMine: true },
+      },
+    });
+    expect(stripped).toEqual({ useMinusOneForPassOnly: true });
+    expect('matchEquity' in stripped).toBe(false);
   });
 });
 

@@ -29,6 +29,9 @@ import type {
   DanZeroTriggerMode,
 } from './DanZeroSearchEngine';
 import type { WorkerPool } from '../../workers/WorkerPool';
+import { matchEquityStateOf } from './MatchEquity';
+import type { MatchEquityTable } from './MatchEquity';
+import type { DanZeroMatchEquityContext } from './DanZeroSearchEngine';
 
 export interface DanZeroSearchAgentOptions {
   /** 已加载的 DanZero 模型（训练权重） */
@@ -57,6 +60,12 @@ export interface DanZeroSearchAgentOptions {
    * （K 世界经 WorkerPool 跨核分发）；同步 `chooseAction` 始终单线程（保留作回退）。
    */
   readonly pool?: WorkerPool | null;
+  /**
+   * Phase 7 权益化（可选）：提供时 rollout 改判层的终局收益 = 「打完这局后的整场胜率」
+   * （按观察者 teamLevels / active level 自动推导 MatchEquity 状态查表）；
+   * 不提供时保持 ±1/2/3 净升级分口径（单局基准默认）。
+   */
+  readonly matchEquityTable?: MatchEquityTable | null;
 }
 
 /** chooseActionAsync 的可选覆盖 */
@@ -79,6 +88,7 @@ export class DanZeroSearchAgent implements Agent {
   private readonly useMinusOneForPassOnly: boolean | undefined;
   private readonly forceQuick: boolean;
   private pool: WorkerPool | null;
+  private matchEquityTable: MatchEquityTable | null;
   private belief: Belief;
   private lastResult: DanZeroSearchResult | null = null;
 
@@ -93,6 +103,7 @@ export class DanZeroSearchAgent implements Agent {
     this.useMinusOneForPassOnly = options.useMinusOneForPassOnly;
     this.forceQuick = options.forceQuick === true;
     this.pool = options.pool ?? null;
+    this.matchEquityTable = options.matchEquityTable ?? null;
     this.fallback = new HeuristicAgent({
       config: this.config,
       name: `${this.name}-tribute`,
@@ -117,11 +128,13 @@ export class DanZeroSearchAgent implements Agent {
     }
     // Belief 只吃公开信息 + 自己的手牌（Observation），增量更新出牌 / PASS / 进还贡
     this.belief.update(observation);
+    const matchEquity = this.matchEquityOf(observation);
     const options: DanZeroSearchOptions = {
       params: this.params,
       now: this.now,
       useMinusOneForPassOnly: this.useMinusOneForPassOnly,
       forceQuick: this.forceQuick,
+      ...(matchEquity !== undefined ? { matchEquity } : {}),
     };
     const result = decideSearch(
       observation,
@@ -138,6 +151,20 @@ export class DanZeroSearchAgent implements Agent {
   /** 运行时挂载 / 卸载多核池（Phase 6.5；null = 不跨核，async 路径走主线程内联） */
   setPool(pool: WorkerPool | null): void {
     this.pool = pool;
+  }
+
+  /** 运行时挂载 / 卸载整场权益表（Phase 7 权益化；null = 回到 ±升级分口径） */
+  setMatchEquityTable(table: MatchEquityTable | null): void {
+    this.matchEquityTable = table;
+  }
+
+  /** 由观察推导本步的整场权益上下文（无表或无 teamLevels 时 undefined） */
+  private matchEquityOf(observation: Observation): DanZeroMatchEquityContext | undefined {
+    const table = this.matchEquityTable;
+    if (table === null) return undefined;
+    const state = matchEquityStateOf(observation);
+    if (state === null) return undefined;
+    return { table, state };
   }
 
   /**
@@ -168,12 +195,14 @@ export class DanZeroSearchAgent implements Agent {
         ? (params.rolloutBudgetMs ?? params.budgetMs)
         : params.budgetMs);
     const deadline = options.deadline ?? Date.now() + Math.max(0, budgetMs);
+    const matchEquity = this.matchEquityOf(observation);
     const searchOptions: DanZeroSearchOptions = {
       params: this.params,
       now: this.now,
       useMinusOneForPassOnly: this.useMinusOneForPassOnly,
       forceQuick: this.forceQuick,
       deadline,
+      ...(matchEquity !== undefined ? { matchEquity } : {}),
     };
     const result = await decideSearchWithPool(
       observation,

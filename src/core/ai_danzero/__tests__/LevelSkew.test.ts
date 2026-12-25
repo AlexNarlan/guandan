@@ -27,11 +27,18 @@ import { GameSimulator } from '../../ai_v2/simulator';
 import type { Card, PlayRecord } from '../../ai_v2/types';
 import { DANZERO_STATE_BLOCKS, encodeState } from '../DanZeroEncoder';
 import { DanZeroModel } from '../DanZeroModel';
+import { DanZeroSearchAgent } from '../DanZeroSearchAgent';
+import {
+  createMatchEquityTable,
+  matchEquityStateOf,
+} from '../MatchEquity';
+import type { MatchEquityState } from '../MatchEquity';
 import {
   decideSearch,
   reconstructObservation,
   searchParametersForTier,
 } from '../DanZeroSearchEngine';
+import type { DanZeroSearchParameters } from '../DanZeroSearchEngine';
 import { DanZeroWasmKernel } from '../wasm/kernel';
 
 const TEAM_LEVELS = { northSouth: '5', eastWest: 'Q' } as const;
@@ -273,5 +280,120 @@ describe('级别不对称 — 残局 rollout 层可正常运行（根分别取�
       }
     }, 60_000);
   }
+});
+
+describe('级别不对称 — rollout 终局权益化（matchEquity 上下文）', () => {
+  function tinySetup(): {
+    readonly obs: ReturnType<typeof observeRound>;
+    readonly world: HiddenHands;
+    readonly params: DanZeroSearchParameters;
+  } {
+    const round = tinySkewRound({ northSouth: 'Q', eastWest: '5' }, 'Q', 'north');
+    const obs = observeRound(round, 'north');
+    const world: HiddenHands = {
+      1: [...round.handOf(engineSeatOf(1, 'north'))],
+      2: [...round.handOf(engineSeatOf(2, 'north'))],
+      3: [...round.handOf(engineSeatOf(3, 'north'))],
+    };
+    const params: DanZeroSearchParameters = {
+      ...searchParametersForTier('balanced'),
+      samples: 2,
+      rolloutTotalCards: 30,
+      rolloutWorlds: 2,
+      rolloutCandidates: 2,
+      rolloutMinWorlds: 2,
+      rolloutMarginSE: 1.5,
+      rolloutBudgetMs: 1_000_000,
+      budgetMs: 1_000_000,
+      rowBudget: undefined,
+    };
+    return { obs, world, params };
+  }
+
+  it('桩权益表：终局收益 = afterRound(...).equity（0/1）；上下文状态正确；rollout 均值落在 [0,1]', () => {
+    const { obs, world, params } = tinySetup();
+    const calls: Array<{ state: MatchEquityState; winner: 'me' | 'opp'; upgrade: 1 | 2 | 3 }> = [];
+    const stub = {
+      afterRound: (state: MatchEquityState, winner: 'me' | 'opp', upgrade: 1 | 2 | 3) => {
+        calls.push({ state, winner, upgrade });
+        return { matchWinner: null, next: state, equity: winner === 'me' ? 1 : 0 };
+      },
+    };
+    const state = matchEquityStateOf(obs);
+    expect(state).toEqual({ myLevel: 'Q', oppLevel: '5', activeIsMine: true });
+    if (state === null) return;
+    const result = decideSearch(
+      obs,
+      new Belief(DEFAULT_AI_CONFIG).update(obs),
+      MODEL,
+      'balanced',
+      'tactical',
+      { params, now: () => 0, worlds: [world, world], matchEquity: { table: stub, state } },
+    );
+    expect(result.mode).toBe('full');
+    const r = result.stats.rollout;
+    expect(r).toBeDefined();
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call.state).toEqual(state);
+      expect([1, 2, 3]).toContain(call.upgrade);
+    }
+    if (r) {
+      for (const mean of r.meanScores) {
+        expect(mean).toBeGreaterThanOrEqual(0);
+        expect(mean).toBeLessThanOrEqual(1);
+      }
+    }
+  }, 60_000);
+
+  it('真实权益表 + DanZeroSearchAgent.matchEquityTable：真实中局自动派生上下文并走 rollout（动作合法）', () => {
+    const table = createMatchEquityTable();
+    const round = playSkewedRound();
+    const rootAbs = round.currentTurn;
+    const obs = observeRound(round, rootAbs);
+    const legal = legalCombos(obs.hand, obs.level, obs.lastPlay);
+    const calls: MatchEquityState[] = [];
+    const spy = {
+      afterRound: (state: MatchEquityState, winner: 'me' | 'opp', upgrade: 1 | 2 | 3) => {
+        calls.push(state);
+        return table.afterRound(state, winner, upgrade);
+      },
+    };
+    const params = {
+      ...searchParametersForTier('balanced'),
+      samples: 2,
+      rolloutTotalCards: 200, // 强制进 rollout 窗口（真实中局总余牌 ~90）
+      rolloutWorlds: 2,
+      rolloutCandidates: 2,
+      rolloutMinWorlds: 2,
+      rolloutMarginSE: 1.5,
+      rolloutBudgetMs: 2_000_000,
+      budgetMs: 2_000_000,
+      rowBudget: undefined,
+    };
+    const agent = new DanZeroSearchAgent({
+      model: MODEL,
+      params,
+      tier: 'balanced',
+      triggerMode: 'tactical',
+      now: () => 0,
+      useMinusOneForPassOnly: true,
+      matchEquityTable: spy as unknown as ReturnType<typeof createMatchEquityTable>,
+    });
+    const action = agent.chooseAction(obs, legal.combos, legal.canPass);
+    expect(agent.lastDecision?.stats.rollout).toBeDefined();
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls[0]).toEqual(matchEquityStateOf(obs));
+    if (action === 'pass') {
+      expect(legal.canPass).toBe(true);
+    } else {
+      expect(
+        legal.combos.some(
+          (combo) =>
+            combo.type === action.type && combo.key === action.key && combo.size === action.size,
+        ),
+      ).toBe(true);
+    }
+  }, 120_000);
 });
 
