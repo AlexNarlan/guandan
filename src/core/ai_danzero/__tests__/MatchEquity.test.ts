@@ -15,6 +15,7 @@ import {
   DEFAULT_UPGRADE_DISTRIBUTION,
   MatchEquityTable,
   matchEquityStateOf,
+  roundEquityReward,
   swingFactor,
 } from '../MatchEquity';
 import type { MatchEquityState } from '../MatchEquity';
@@ -275,6 +276,35 @@ describe('MatchEquity — Observation 上下文派生 & Worker 序列化', () =>
     ).toBe(1);
     // 异常表（swing 非正）→ 1
     expect(swingFactor({ swing: () => 0 }, { myLevel: 'A', oppLevel: 'A', activeIsMine: true })).toBe(1);
+  });
+});
+
+describe('MatchEquity — 单局 episode 权益增量奖励（roundEquityReward，γ=1 用）', () => {
+  it('奖励 = afterRound − value；零和；赢 +3 > 赢 +1 > 0；输为负；量级与审计表一致', () => {
+    const state: MatchEquityState = { myLevel: '2', oppLevel: '2', activeIsMine: true };
+    const swapped: MatchEquityState = {
+      myLevel: state.oppLevel,
+      oppLevel: state.myLevel,
+      activeIsMine: !state.activeIsMine,
+    };
+    for (const k of [1, 2, 3] as const) {
+      const win = roundEquityReward(TABLE, state, 'me', k);
+      const loss = roundEquityReward(TABLE, state, 'opp', k);
+      expect(win).toBeCloseTo(TABLE.afterRound(state, 'me', k).equity - TABLE.value(state), 12);
+      expect(win).toBeGreaterThan(0);
+      expect(loss).toBeLessThan(0);
+      // 零和：A 视角「A 赢 k」= − B 视角「B 输 k」（对称状态）
+      expect(win + roundEquityReward(TABLE, swapped, 'opp', k)).toBeCloseTo(0, 12);
+      expect(loss + roundEquityReward(TABLE, swapped, 'me', k)).toBeCloseTo(0, 12);
+    }
+    const w1 = roundEquityReward(TABLE, state, 'me', 1);
+    const w3 = roundEquityReward(TABLE, state, 'me', 3);
+    expect(w3).toBeGreaterThan(w1);
+    // 与审计表同量级：2:2 打我级牌 赢 +1/+2/+3 ≈ +3.5pp / +7.1pp / +10.6pp
+    expect(w1).toBeGreaterThan(0.02);
+    expect(w1).toBeLessThan(0.05);
+    expect(w3).toBeGreaterThan(0.08);
+    expect(w3).toBeLessThan(0.13);
   });
 });
 

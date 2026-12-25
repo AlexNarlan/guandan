@@ -303,6 +303,20 @@ export function swingFactor(
   return Math.min(Math.max(1, maxFactor), ratio);
 }
 
+/**
+ * 单局 episode 的即时权益奖励（相对状态视角，零和、γ=1 用）：
+ * `reward = V(打完后) − V(打之前)`。
+ * PPO/DMC 单局制训练建议直接用它作奖励（比整场结束才给胜负信号方差小，且与过 A 目标一致）。
+ */
+export function roundEquityReward(
+  table: Pick<MatchEquityTable, 'value' | 'afterRound'>,
+  state: MatchEquityState,
+  winner: MatchSide,
+  upgrade: 1 | 2 | 3,
+): number {
+  return table.afterRound(state, winner, upgrade).equity - table.value(state);
+}
+
 /** 从搜索/Agent 的 Observation 推导权益表状态（观察者视角）；无 teamLevels 时返回 null */
 export function matchEquityStateOf(observation: {
   readonly level: Level;
