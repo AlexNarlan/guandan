@@ -1831,8 +1831,8 @@
   flex-direction: column;
   align-items: center;
   flex: 0 0 auto;
-  /* 底部留出分组标签 + 锁头按钮高度；标签绝对定位，不参与组宽计算，避免把分组撑宽导致溢出 */
-  padding-bottom: 19px;
+  /* 底部留出分组标签 + 锁头按钮高度（按钮放大 30% 后同步加高）；标签绝对定位，不参与组宽计算，避免把分组撑宽导致溢出 */
+  padding-bottom: 25px;
 }
 
 .player-hand__group-cards {
@@ -1848,17 +1848,17 @@
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   z-index: 2;
   white-space: nowrap;
 }
 
 .player-hand__group-label {
-  padding: 1px var(--group-label-pad, 6px);
+  padding: 2px var(--group-label-pad, 8px);
   border: none;
   border-radius: 999px;
   font-family: inherit;
-  font-size: var(--group-label-font, 10px);
+  font-size: var(--group-label-font, 13px);
   font-weight: 700;
   line-height: 1.6;
   color: #3d2600;
@@ -1881,19 +1881,19 @@
   opacity: 0.85;
 }
 
-/* 紧凑锁头按钮（🔓 / 🔒）：点击锁定或解锁该牌组 */
+/* 锁头按钮（🔓 / 🔒）：点击锁定或解锁该牌组（放大 30%：17→22px） */
 .player-hand__group-lock {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 17px;
-  height: 17px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 1px solid rgba(255, 233, 163, 0.35);
   border-radius: 999px;
   background: rgba(12, 26, 19, 0.78);
   font-family: inherit;
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
@@ -2610,19 +2610,19 @@
   }
 
   .player-hand__group {
-    padding-bottom: 15px;
+    padding-bottom: 20px;
   }
 
   .player-hand__group-label {
-    padding: 0 4px;
-    font-size: 8px;
+    padding: 1px 5px;
+    font-size: 10.4px;
     line-height: 1.35;
   }
 
   .player-hand__group-lock {
-    width: 13px;
-    height: 13px;
-    font-size: 7px;
+    width: 17px;
+    height: 17px;
+    font-size: 9px;
   }
 
   .player-hand__empty {

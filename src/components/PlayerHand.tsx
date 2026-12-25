@@ -222,8 +222,9 @@ export function PlayerHand({
   const trackStyle = {
     '--slot-overlap': `${layout.overlap}px`,
     '--group-gap': `${layout.gap}px`,
-    '--group-label-font': layout.cardWidth < 44 ? '8px' : layout.cardWidth < 60 ? '9px' : '10px',
-    '--group-label-pad': layout.cardWidth < 44 ? '3px' : '6px',
+    // 牌组下方按钮（牌型标签/锁头）整体放大 30%，更易点按
+    '--group-label-font': layout.cardWidth < 44 ? '10.4px' : layout.cardWidth < 60 ? '11.7px' : '13px',
+    '--group-label-pad': layout.cardWidth < 44 ? '4px' : '8px',
     width: `${layout.totalWidth}px`,
   } as CSSProperties;
 

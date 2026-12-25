@@ -37,10 +37,15 @@ const REPEATS = envNumber('P7LAT_REPEATS', 3);
 /** rollout 层预算 / 窗口覆盖（缺省 = 档位默认）；P7LAT_WINDOW 同时作用于引擎参数与取样条件 */
 const BUDGET_ENV = envNumber('P7LAT_BUDGET', 0);
 const WINDOW_ENV = envNumber('P7LAT_WINDOW', 0);
+/** rollout 世界数 K 覆盖（samples / rolloutWorlds / rolloutMinWorlds 同步；0 = 用档位默认 16） */
+const WORLDS_ENV = envNumber('P7LAT_WORLDS', 0);
 const PARAMS = {
   ...searchParametersForTier('balanced'),
   ...(WINDOW_ENV > 0 ? { rolloutTotalCards: WINDOW_ENV } : {}),
   ...(BUDGET_ENV > 0 ? { rolloutBudgetMs: BUDGET_ENV } : {}),
+  ...(WORLDS_ENV > 0
+    ? { samples: WORLDS_ENV, rolloutWorlds: WORLDS_ENV, rolloutMinWorlds: WORLDS_ENV }
+    : {}),
 };
 const BUDGET = PARAMS.rolloutBudgetMs ?? 1200;
 const SAMPLE_WINDOW = PARAMS.rolloutTotalCards ?? 30;
