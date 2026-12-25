@@ -97,6 +97,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=20261225)
     parser.add_argument("--max-minutes", type=float, default=0.0)
     parser.add_argument("--keep-samples", action="store_true")
+    parser.add_argument("--keep-checkpoints", type=int, default=4, help="保留最近 N 个 head/learner checkpoint")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--fresh", action="store_true")
     parser.add_argument("--tag", default="ppo-loop")
@@ -174,6 +175,13 @@ def main() -> int:
 
     write_progress("running")
     log_path = run_dir / LOG_FILE
+
+    def prune_old(directory: Path, pattern: str, keep: int) -> None:
+        if keep <= 0:
+            return
+        files = sorted(directory.glob(pattern))
+        for old in files[:-keep]:
+            old.unlink(missing_ok=True)
 
     while state["episodes_done"] < args.total_episodes and state["iteration"] < args.max_iterations:
         if _STOP_SIGNAL:
@@ -325,6 +333,8 @@ def main() -> int:
                 Path(sp).unlink(missing_ok=True)
             for (_w, _o, _e, _sp, sm) in worker_specs:
                 sm.unlink(missing_ok=True)
+        prune_old(learner_dir / "checkpoints", "ckpt_*.pt", args.keep_checkpoints)
+        prune_old(heads_dir, "head_iter_*.bin", args.keep_checkpoints)
         print(
             f"[{args.tag}] iter {iteration} done: eps={state['episodes_done']} "
             f"rewardNS={actor_summary.get('meanRewardNS', float('nan')):.4f} "
