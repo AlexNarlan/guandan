@@ -889,3 +889,38 @@ describe('事件日志格式化', () => {
     expect(SEATS).toHaveLength(4);
   });
 });
+
+describe('GameRound.clone（反事实分叉）', () => {
+  it('克隆未结束对局的完整状态，分叉后独立继续且结算一致', () => {
+    const north = cards('S3');
+    const east = cards('S4');
+    const south = cards('S5');
+    const west = cards('S6');
+    const round = new GameRound({
+      level: '2',
+      hands: { north, east, south, west },
+      firstLead: 'north',
+    });
+    round.play('north', [north[0]]); // 北出完，进入接风相关状态
+    round.pass('east');
+    const clone = round.clone();
+    expect(clone.currentTurn).toBe(round.currentTurn);
+    expect(clone.lastValidMove?.kind).toBe(round.lastValidMove?.kind);
+    expect(clone.consecutivePasses).toBe(round.consecutivePasses);
+    expect(clone.finishedOrder).toEqual(round.finishedOrder);
+
+    // 两局各自继续相同动作：南、西全 Pass → 南接风领出并出完 → 南北双下
+    round.pass('south');
+    round.pass('west');
+    clone.pass('south');
+    clone.pass('west');
+    expect(round.currentTurn).toBe('south');
+    expect(clone.currentTurn).toBe('south');
+    round.play('south', [south[0]]);
+    clone.play('south', [south[0]]);
+    expect(clone.result).toEqual(round.result);
+    expect(round.result?.winningTeam).toBe('northSouth');
+    expect(round.result?.upgrade).toBe(3);
+  });
+});
+

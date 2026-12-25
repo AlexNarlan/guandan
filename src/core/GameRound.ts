@@ -343,6 +343,27 @@ export class GameRound {
     return this.hands[seat].length;
   }
 
+  /**
+   * 克隆当前未结束对局的完整逻辑状态，用于分叉反事实评估（如改判裁判）。
+   * 不复制历史事件日志；克隆体继续出牌/Pass 与后续结算结果与原局独立且等价。
+   */
+  clone(): GameRound {
+    if (this.roundResult !== null) throw new Error('clone: 对局已结束，无法克隆');
+    const copy = new GameRound({
+      level: this.level,
+      roundNumber: this.roundNumber,
+      hands: this.hands,
+      firstLead: this.turn,
+      teamLevels: this.teamLevels,
+    });
+    copy.turn = this.turn;
+    copy.lastPlay = this.lastPlay;
+    copy.lastPlayer = this.lastPlayer;
+    copy.passes = this.passes;
+    copy.finished.push(...this.finished);
+    return copy;
+  }
+
   // ---- 出牌校验 ----
 
   private static pickFromHand(hand: readonly Card[], cards: readonly Card[]): Card[] | null {

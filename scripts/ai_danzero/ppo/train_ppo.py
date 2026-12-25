@@ -54,8 +54,14 @@ def main() -> int:
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--clip", type=float, default=0.2)
     parser.add_argument("--value-coef", type=float, default=0.5)
-    parser.add_argument("--entropy-coef", type=float, default=0.05)
-    parser.add_argument("--adv-norm", type=int, default=0)
+    parser.add_argument("--entropy-coef", type=float, default=0.0)
+    parser.add_argument(
+        "--kl-coef",
+        type=float,
+        default=0.0,
+        help="向基座 softmax(Q/τ) 的 KL 正则系数 β（0=关闭；建议 0.01/0.1/1 扫描）",
+    )
+    parser.add_argument("--adv-norm", type=int, default=1)
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--tag", default="ppo")
@@ -106,8 +112,14 @@ def main() -> int:
     with torch.no_grad():
         old_values = value_net(state_t, perfect_t)
         old_logits = head(state_t, actions_t, q_t)
-        recomputed = F.log_softmax(old_logits, dim=-1).gather(1, chosen_t.unsqueeze(1)).squeeze(1)
+        old_log_probs = F.log_softmax(old_logits, dim=-1)
+        recomputed = old_log_probs.gather(1, chosen_t.unsqueeze(1)).squeeze(1)
         logprob_sync_diff = float((recomputed - old_logprob_t).abs().max())
+        # 基座先验 softmax(Q/τ)（不随 head 更新；KL 正则以它为锚点，初始 KL=0）
+        base_log_probs = F.log_softmax(q_t / config.tau, dim=-1)
+        kl_base_before = float(
+            (old_log_probs.exp() * (old_log_probs - base_log_probs)).sum(dim=-1).mean().item()
+        )
     old_logprob = old_logprob_t
     advantages = returns_t - old_values
     if args.adv_norm:
@@ -120,7 +132,15 @@ def main() -> int:
 
     n = batch.n_decisions
     started = time.monotonic()
-    stat = {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0, "kl": 0.0, "clip_frac": 0.0, "steps": 0}
+    stat = {
+        "policy_loss": 0.0,
+        "value_loss": 0.0,
+        "entropy": 0.0,
+        "kl": 0.0,
+        "kl_base": 0.0,
+        "clip_frac": 0.0,
+        "steps": 0,
+    }
     for _epoch in range(args.epochs):
         perm = torch.randperm(n)
         for start in range(0, n, args.batch_size):
@@ -135,9 +155,15 @@ def main() -> int:
             policy_loss = -torch.min(surr1, surr2).mean()
             probs = log_probs.exp()
             entropy = -(probs * log_probs).sum(dim=-1).mean()
+            kl_base = (probs * (log_probs - base_log_probs[idx])).sum(dim=-1).mean()
             values = value_net(state_t[idx], perfect_t[idx])
             value_loss = F.mse_loss(values, returns_t[idx])
-            loss = policy_loss + args.value_coef * value_loss - args.entropy_coef * entropy
+            loss = (
+                policy_loss
+                + args.value_coef * value_loss
+                - args.entropy_coef * entropy
+                + args.kl_coef * kl_base
+            )
             policy_opt.zero_grad()
             value_opt.zero_grad()
             loss.backward()
@@ -148,6 +174,7 @@ def main() -> int:
             stat["value_loss"] += float(value_loss.item())
             stat["entropy"] += float(entropy.item())
             stat["kl"] += float((old_logprob[idx] - new_logprob).mean().item())
+            stat["kl_base"] += float(kl_base.item())
             stat["clip_frac"] += float(((ratio - 1.0).abs() > args.clip).float().mean().item())
             stat["steps"] += 1
 
@@ -155,15 +182,21 @@ def main() -> int:
         new_values = value_net(state_t, perfect_t)
         var_ret = float(returns_t.var(unbiased=False))
         explained_var = 1.0 - float((returns_t - new_values).var(unbiased=False)) / max(var_ret, 1e-12)
-        new_lp = F.log_softmax(head(state_t, actions_t, q_t), dim=-1).gather(
-            1, chosen_t.unsqueeze(1)
-        ).squeeze(1)
+        new_log_probs = F.log_softmax(head(state_t, actions_t, q_t), dim=-1)
+        new_lp = new_log_probs.gather(1, chosen_t.unsqueeze(1)).squeeze(1)
         total_kl = float((old_logprob - new_lp).mean().item())
+        kl_base_after = float(
+            (new_log_probs.exp() * (new_log_probs - base_log_probs)).sum(dim=-1).mean().item()
+        )
     steps = max(1, stat["steps"])
     metrics = {
         "update_step": update_step,
         "samples": summary,
         "logprob_sync_max_diff": logprob_sync_diff,
+        "kl_coef": args.kl_coef,
+        "kl_to_base_before": kl_base_before,
+        "kl_to_base_after": kl_base_after,
+        "kl_to_base_loss": stat["kl_base"] / steps,
         "policy_loss": stat["policy_loss"] / steps,
         "value_loss": stat["value_loss"] / steps,
         "entropy": stat["entropy"] / steps,

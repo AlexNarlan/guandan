@@ -93,8 +93,14 @@ def main() -> int:
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--batch-size", type=int, default=2048)
     parser.add_argument("--lr", type=float, default=1e-4)
-    parser.add_argument("--adv-norm", type=int, default=0)
-    parser.add_argument("--entropy-coef", type=float, default=0.05)
+    parser.add_argument("--adv-norm", type=int, default=1)
+    parser.add_argument("--entropy-coef", type=float, default=0.0)
+    parser.add_argument(
+        "--kl-coef",
+        type=float,
+        default=0.0,
+        help="向基座 softmax(Q/τ) 的 KL 正则系数 β（0=关闭；试跑扫描 0.01/0.1/1）",
+    )
     parser.add_argument("--value-coef", type=float, default=0.5)
     parser.add_argument("--clip", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=20261225)
@@ -144,6 +150,7 @@ def main() -> int:
         "lr": args.lr,
         "adv_norm": args.adv_norm,
         "entropy_coef": args.entropy_coef,
+        "kl_coef": args.kl_coef,
         "value_coef": args.value_coef,
         "clip": args.clip,
     }
@@ -306,6 +313,7 @@ def main() -> int:
             "--lr", str(args.lr),
             "--adv-norm", str(args.adv_norm),
             "--entropy-coef", str(args.entropy_coef),
+            "--kl-coef", str(args.kl_coef),
             "--value-coef", str(args.value_coef),
             "--clip", str(args.clip),
             "--seed", str(args.seed + iteration * 7919),
