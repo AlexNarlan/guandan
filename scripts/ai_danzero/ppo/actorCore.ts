@@ -150,7 +150,7 @@ export function loadActorAssets(options: {
   };
 }
 
-function prevRoundResult(descriptor: EpisodeDescriptor): RoundResult {
+export function prevRoundResult(descriptor: EpisodeDescriptor): RoundResult {
   const prev = descriptor.prev;
   if (prev === null) throw new Error('prevRoundResult: 首局无上一局结果');
   const finishingOrder: EngineSeat[] = [prev.first, prev.second];
