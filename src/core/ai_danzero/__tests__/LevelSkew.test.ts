@@ -31,6 +31,7 @@ import { DanZeroSearchAgent } from '../DanZeroSearchAgent';
 import {
   createMatchEquityTable,
   matchEquityStateOf,
+  swingFactor,
 } from '../MatchEquity';
 import type { MatchEquityState } from '../MatchEquity';
 import {
@@ -395,5 +396,150 @@ describe('级别不对称 — rollout 终局权益化（matchEquity 上下文）
       ).toBe(true);
     }
   }, 120_000);
+});
+
+describe('级别不对称 — 按局面分配算力（adaptiveCompute，opt-in）', () => {
+  /** 在指定级数/双方级数下打 8 步（确定性）得到带历史的中局 */
+  function midRoundAt(
+    level: Level,
+    teamLevels: { northSouth: Level; eastWest: Level },
+    seed: number,
+  ): GameRound {
+    const deal = dealCards(level, mulberry32(seed));
+    const round = new GameRound({
+      level,
+      roundNumber: 2,
+      hands: deal.hands,
+      firstLead: determineFirstLead({
+        roundNumber: 2,
+        level,
+        markedCardOwner: deal.markedCardOwner,
+      }),
+      teamLevels,
+    });
+    const rng = mulberry32(seed + 1);
+    for (let step = 0; step < 8; step += 1) {
+      if (round.isFinished) break;
+      const abs = round.currentTurn;
+      const obs = observeRound(round, abs);
+      const legal = legalCombos(obs.hand, obs.level, obs.lastPlay);
+      if (legal.combos.length === 0) {
+        round.pass(abs);
+        continue;
+      }
+      if (legal.canPass && rng() < 0.35) {
+        round.pass(abs);
+        continue;
+      }
+      round.play(abs, legal.combos[Math.floor(rng() * legal.combos.length)].cards);
+    }
+    return round;
+  }
+
+  it('effectiveParamsFor：仅 rollout 窗口内按 swing 缩放 samples/rolloutWorlds/rolloutMinWorlds/rolloutBudgetMs', () => {
+    const table = createMatchEquityTable();
+    const windowParams: DanZeroSearchParameters = {
+      ...searchParametersForTier('balanced'),
+      rolloutTotalCards: 200, // 强制进 rollout 窗口（K:K 中局总余牌 ~90）
+      samples: 24,
+      rolloutWorlds: 16,
+      rolloutMinWorlds: 16,
+      rolloutBudgetMs: 1200,
+      rowBudget: 64,
+    };
+    const makeAgent = (overrides: {
+      params?: DanZeroSearchParameters;
+      table?: ReturnType<typeof createMatchEquityTable> | null;
+      adaptive?: boolean;
+    }) =>
+      new DanZeroSearchAgent({
+        model: MODEL,
+        params: overrides.params ?? windowParams,
+        tier: 'balanced',
+        triggerMode: 'tactical',
+        now: () => 0,
+        useMinusOneForPassOnly: true,
+        matchEquityTable: overrides.table === undefined ? table : overrides.table,
+        adaptiveCompute: overrides.adaptive === true,
+      });
+    const agent = makeAgent({ adaptive: true });
+    // K:K：swing ≈ 2.39× → 缩放
+    const roundKK = midRoundAt('K', { northSouth: 'K', eastWest: 'K' }, 904);
+    const obsKK = observeRound(roundKK, roundKK.currentTurn);
+    const factor = swingFactor(table, matchEquityStateOf(obsKK)!);
+    expect(factor).toBeGreaterThan(2);
+    const scaled = agent.effectiveParamsFor(obsKK)!;
+    expect(scaled.samples).toBe(Math.min(64, Math.round(windowParams.samples * factor)));
+    expect(scaled.rolloutWorlds).toBe(Math.round(16 * factor));
+    expect(scaled.rolloutMinWorlds).toBe(Math.round(16 * factor));
+    expect(scaled.rolloutBudgetMs).toBe(Math.round(1200 * factor));
+    // 2:2：因子 1 → 原样
+    const round22 = midRoundAt('2', { northSouth: '2', eastWest: '2' }, 902);
+    expect(agent.effectiveParamsFor(observeRound(round22, round22.currentTurn))).toBe(windowParams);
+    // 非 rollout 窗口（balanced 默认窗口 30，K:K 中局总余牌 >30）→ 原样
+    const defaultWindow: DanZeroSearchParameters = {
+      ...searchParametersForTier('balanced'),
+      rowBudget: 64,
+    };
+    expect(makeAgent({ params: defaultWindow, adaptive: true }).effectiveParamsFor(obsKK)).toBe(
+      defaultWindow,
+    );
+    // adaptive 关闭 / 无权益表 → 原样
+    expect(makeAgent({ adaptive: false }).effectiveParamsFor(obsKK)).toBe(windowParams);
+    expect(makeAgent({ adaptive: true, table: null }).effectiveParamsFor(obsKK)).toBe(windowParams);
+  });
+
+  it('K:K 残局窗口：adaptive 缩放传到 rollout（worlds 2→预期值），动作合法；关闭时保持 2', () => {
+    const table = createMatchEquityTable();
+    const base: DanZeroSearchParameters = {
+      ...searchParametersForTier('balanced'),
+      samples: 2,
+      rolloutTotalCards: 200,
+      rolloutWorlds: 2,
+      rolloutCandidates: 2,
+      rolloutMinWorlds: 2,
+      rolloutMarginSE: 1.5,
+      rolloutBudgetMs: 2_000_000,
+      budgetMs: 2_000_000,
+      rowBudget: undefined,
+    };
+    const round = midRoundAt('K', { northSouth: 'K', eastWest: 'K' }, 904);
+    const rootAbs = round.currentTurn;
+    const obs = observeRound(round, rootAbs);
+    const legal = legalCombos(obs.hand, obs.level, obs.lastPlay);
+    const factor = swingFactor(table, matchEquityStateOf(obs)!);
+    const expectedWorlds = Math.round(2 * factor);
+    expect(expectedWorlds).toBeGreaterThan(2);
+    const makeAgent = (adaptive: boolean) =>
+      new DanZeroSearchAgent({
+        model: MODEL,
+        params: base,
+        tier: 'balanced',
+        triggerMode: 'tactical',
+        now: () => 0,
+        useMinusOneForPassOnly: true,
+        matchEquityTable: table,
+        adaptiveCompute: adaptive,
+      });
+    const adaptiveAgent = makeAgent(true);
+    const adaptiveAction = adaptiveAgent.chooseAction(obs, legal.combos, legal.canPass);
+    expect(adaptiveAgent.lastDecision?.stats.rollout).toBeDefined();
+    expect(adaptiveAgent.lastDecision?.stats.rollout?.worlds).toBe(expectedWorlds);
+    if (adaptiveAction === 'pass') {
+      expect(legal.canPass).toBe(true);
+    } else {
+      expect(
+        legal.combos.some(
+          (combo) =>
+            combo.type === adaptiveAction.type &&
+            combo.key === adaptiveAction.key &&
+            combo.size === adaptiveAction.size,
+        ),
+      ).toBe(true);
+    }
+    const offAgent = makeAgent(false);
+    offAgent.chooseAction(obs, legal.combos, legal.canPass);
+    expect(offAgent.lastDecision?.stats.rollout?.worlds).toBe(2);
+  }, 180_000);
 });
 

@@ -15,6 +15,7 @@ import {
   DEFAULT_UPGRADE_DISTRIBUTION,
   MatchEquityTable,
   matchEquityStateOf,
+  swingFactor,
 } from '../MatchEquity';
 import type { MatchEquityState } from '../MatchEquity';
 import { NORMAL_RANKS } from '../../types';
@@ -242,6 +243,38 @@ describe('MatchEquity — Observation 上下文派生 & Worker 序列化', () =>
     expect(TABLE.swing({ myLevel: 'A', oppLevel: '2', activeIsMine: true })).toBeLessThan(
       TABLE.swing({ myLevel: 'A', oppLevel: 'A', activeIsMine: true }),
     );
+  });
+
+  it('swingFactor：2:2→1；K:K≈2.39；A:A 默认封顶 2.5；可配 maxFactor/referenceState；异常表→1', () => {
+    const at = (
+      myLevel: (typeof NORMAL_RANKS)[number],
+      oppLevel: (typeof NORMAL_RANKS)[number],
+      activeIsMine: boolean,
+    ) => swingFactor(TABLE, { myLevel, oppLevel, activeIsMine });
+    expect(at('2', '2', true)).toBe(1);
+    const kk = at('K', 'K', true);
+    expect(kk).toBeGreaterThan(2.2);
+    expect(kk).toBeLessThan(2.6);
+    expect(at('A', 'A', true)).toBe(2.5); // 默认 maxFactor 封顶（原始 ≈3.20）
+    expect(
+      swingFactor(TABLE, { myLevel: 'A', oppLevel: 'A', activeIsMine: true }, { maxFactor: 4 }),
+    ).toBeGreaterThan(3);
+    // 一边倒 / 权益已接近 0/1 → 因子 1（不加算力）
+    expect(at('A', '2', true)).toBe(1);
+    expect(at('2', 'A', false)).toBe(1);
+    // 5:5 摆幅略高于 2:2（0.0576/0.0531≈1.08），轻微缩放
+    expect(at('5', '5', true)).toBeGreaterThan(1);
+    expect(at('5', '5', true)).toBeLessThan(1.2);
+    // 自定义参考状态
+    expect(
+      swingFactor(
+        TABLE,
+        { myLevel: 'K', oppLevel: 'K', activeIsMine: true },
+        { referenceState: { myLevel: 'K', oppLevel: 'K', activeIsMine: true } },
+      ),
+    ).toBe(1);
+    // 异常表（swing 非正）→ 1
+    expect(swingFactor({ swing: () => 0 }, { myLevel: 'A', oppLevel: 'A', activeIsMine: true })).toBe(1);
   });
 });
 

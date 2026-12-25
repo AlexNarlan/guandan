@@ -275,6 +275,34 @@ export function createMatchEquityTable(options?: MatchEquityOptions): MatchEquit
   return new MatchEquityTable(options);
 }
 
+/** 默认算力参考状态：开局 2:2、打我方的级牌（swing ≈ 0.053） */
+export const MATCH_EQUITY_REFERENCE_STATE: MatchEquityState = {
+  myLevel: '2',
+  oppLevel: '2',
+  activeIsMine: true,
+};
+
+/**
+ * 按局面分配算力的缩放因子：`clamp(swing(state) / swing(reference), 1, maxFactor)`。
+ * 典型值：2:2→1；K:K→≈2.39；A:K / K:A→≈2.39；A:A→≈3.20（默认 maxFactor=2.5 → 封顶 2.5）；
+ * 一边倒（A:2）→1（swing 小于开局）。
+ */
+export function swingFactor(
+  table: Pick<MatchEquityTable, 'swing'>,
+  state: MatchEquityState,
+  options?: {
+    readonly referenceState?: MatchEquityState;
+    readonly maxFactor?: number;
+  },
+): number {
+  const reference = table.swing(options?.referenceState ?? MATCH_EQUITY_REFERENCE_STATE);
+  if (!(reference > 0)) return 1;
+  const ratio = table.swing(state) / reference;
+  const maxFactor = options?.maxFactor ?? 2.5;
+  if (!(ratio > 1)) return 1;
+  return Math.min(Math.max(1, maxFactor), ratio);
+}
+
 /** 从搜索/Agent 的 Observation 推导权益表状态（观察者视角）；无 teamLevels 时返回 null */
 export function matchEquityStateOf(observation: {
   readonly level: Level;

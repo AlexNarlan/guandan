@@ -110,6 +110,8 @@ export interface DuelConfig {
   readonly recordGames?: boolean;
   /** Phase 7 权益化（单局基准可选）：true 时新大师 rollout 终局收益改用整场权益表（需 observation.teamLevels） */
   readonly newMasterEquity?: boolean;
+  /** Phase 7+ 按局面分配算力（opt-in）：true 时 rollout 窗口按 swing 缩放世界数/预算 */
+  readonly newMasterAdaptive?: boolean;
 }
 
 /** 可被 timedSearchAgent 包裹的搜索 Agent（DanZeroSearchAgent / OracleSearchAgent 均满足） */
@@ -621,6 +623,7 @@ export function runDuelGame(
                 useMinusOneForPassOnly: qFlag,
                 forceQuick: config.newMasterForceQuick === true,
                 matchEquityTable: config.newMasterEquity === true ? duelSharedEquityTable() : null,
+                adaptiveCompute: config.newMasterAdaptive === true,
                 name: `new-master-${seat}`,
               });
         agent = timedSearchAgent(searchAgent, newTimer, newModes, {

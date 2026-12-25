@@ -111,6 +111,8 @@ export interface WholeMatchConfig {
   readonly oldUseMinusOneForPassOnly: boolean;
   /** 新大师 rollout 终局是否使用整场权益表（true = 权益化；false = ±升级分） */
   readonly equity: boolean;
+  /** 按局面分配算力（opt-in）：true 时 rollout 窗口内按 swing(state)/swing(2:2) 缩放世界数/预算 */
+  readonly adaptiveCompute: boolean;
   /** 是否收集逐局过程记录 */
   readonly recordGames: boolean;
   /** 安全上限：单场最多打多少局（默认 200） */
@@ -211,6 +213,7 @@ export function runWholeMatch(
         params: config.newMasterParams,
         useMinusOneForPassOnly: config.newMasterUseMinusOneForPassOnly,
         matchEquityTable: equityTable,
+        adaptiveCompute: config.adaptiveCompute,
         name: `new-${abs}`,
       });
     }

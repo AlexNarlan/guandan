@@ -29,8 +29,8 @@ import type {
   DanZeroTriggerMode,
 } from './DanZeroSearchEngine';
 import type { WorkerPool } from '../../workers/WorkerPool';
-import { matchEquityStateOf } from './MatchEquity';
-import type { MatchEquityTable } from './MatchEquity';
+import { matchEquityStateOf, swingFactor } from './MatchEquity';
+import type { MatchEquityState, MatchEquityTable } from './MatchEquity';
 import type { DanZeroMatchEquityContext } from './DanZeroSearchEngine';
 
 export interface DanZeroSearchAgentOptions {
@@ -66,6 +66,27 @@ export interface DanZeroSearchAgentOptions {
    * 不提供时保持 ±1/2/3 净升级分口径（单局基准默认）。
    */
   readonly matchEquityTable?: MatchEquityTable | null;
+  /**
+   * Phase 7+ 按局面分配算力（opt-in，默认关）：true 或配置对象。
+   * 仅在「挂了 matchEquityTable + 处于 rollout 改判窗口」时，按
+   * `swing(state)/swing(2:2)` 缩放 samples / rolloutWorlds / rolloutMinWorlds / rolloutBudgetMs
+   * （K:K / A:K ≈2.39×，A:A ≈3.20× 受 maxFactor 封顶，默认 2.5）。
+   */
+  readonly adaptiveCompute?: boolean | AdaptiveComputeOptions;
+}
+
+/** 按局面分配算力的可选项 */
+export interface AdaptiveComputeOptions {
+  /** 缩放上限（默认 2.5；≥1） */
+  readonly maxFactor?: number;
+  /** 参考状态（默认开局 2:2、打我方的级牌，swing≈0.053） */
+  readonly referenceState?: MatchEquityState;
+  /** samples 上限（默认 64） */
+  readonly maxSamples?: number;
+  /** rolloutWorlds / rolloutMinWorlds 上限（默认 48） */
+  readonly maxRolloutWorlds?: number;
+  /** rolloutBudgetMs 上限（默认 3600） */
+  readonly maxRolloutBudgetMs?: number;
 }
 
 /** chooseActionAsync 的可选覆盖 */
@@ -89,6 +110,7 @@ export class DanZeroSearchAgent implements Agent {
   private readonly forceQuick: boolean;
   private pool: WorkerPool | null;
   private matchEquityTable: MatchEquityTable | null;
+  private adaptiveCompute: AdaptiveComputeOptions | null;
   private belief: Belief;
   private lastResult: DanZeroSearchResult | null = null;
 
@@ -104,6 +126,12 @@ export class DanZeroSearchAgent implements Agent {
     this.forceQuick = options.forceQuick === true;
     this.pool = options.pool ?? null;
     this.matchEquityTable = options.matchEquityTable ?? null;
+    this.adaptiveCompute =
+      options.adaptiveCompute === true
+        ? {}
+        : options.adaptiveCompute === undefined || options.adaptiveCompute === false
+          ? null
+          : options.adaptiveCompute;
     this.fallback = new HeuristicAgent({
       config: this.config,
       name: `${this.name}-tribute`,
@@ -129,8 +157,17 @@ export class DanZeroSearchAgent implements Agent {
     // Belief 只吃公开信息 + 自己的手牌（Observation），增量更新出牌 / PASS / 进还贡
     this.belief.update(observation);
     const matchEquity = this.matchEquityOf(observation);
+    const baseParams =
+      this.params ??
+      (this.adaptiveCompute !== null && this.matchEquityTable !== null
+        ? searchParametersForTier(this.tier)
+        : undefined);
+    const params =
+      baseParams === undefined
+        ? undefined
+        : (this.effectiveParamsFor(observation, baseParams) ?? baseParams);
     const options: DanZeroSearchOptions = {
-      params: this.params,
+      params,
       now: this.now,
       useMinusOneForPassOnly: this.useMinusOneForPassOnly,
       forceQuick: this.forceQuick,
@@ -168,6 +205,44 @@ export class DanZeroSearchAgent implements Agent {
   }
 
   /**
+   * 本步实际使用的搜索参数（按局面分配算力，opt-in）：
+   * 仅当 adaptiveCompute 开启 + 挂了 matchEquityTable + 当前处于 rollout 改判窗口时，
+   * 按 `swing(state)/swing(2:2)` 缩放 samples / rolloutWorlds / rolloutMinWorlds / rolloutBudgetMs；
+   * 其余情况原样返回（非窗口的 minimax 路径不缩放，保持世界数/耗时结构不变）。
+   */
+  effectiveParamsFor(
+    observation: Observation,
+    base?: DanZeroSearchParameters,
+  ): DanZeroSearchParameters | undefined {
+    const params = base ?? this.params;
+    if (params === undefined) return undefined;
+    const adaptive = this.adaptiveCompute;
+    const table = this.matchEquityTable;
+    if (adaptive === null || table === null) return params;
+    if (!isRolloutWindow(observation, params)) return params;
+    const state = matchEquityStateOf(observation);
+    if (state === null) return params;
+    const factor = swingFactor(table, state, adaptive);
+    if (!(factor > 1.01)) return params;
+    const cap = (value: number, limit: number): number =>
+      Math.min(limit, Math.max(1, Math.round(value * factor)));
+    const maxWorlds = adaptive.maxRolloutWorlds ?? 48;
+    return {
+      ...params,
+      samples: cap(params.samples, adaptive.maxSamples ?? 64),
+      ...(params.rolloutWorlds !== undefined
+        ? { rolloutWorlds: cap(params.rolloutWorlds, maxWorlds) }
+        : {}),
+      ...(params.rolloutMinWorlds !== undefined
+        ? { rolloutMinWorlds: cap(params.rolloutMinWorlds, maxWorlds) }
+        : {}),
+      ...(params.rolloutBudgetMs !== undefined
+        ? { rolloutBudgetMs: cap(params.rolloutBudgetMs, adaptive.maxRolloutBudgetMs ?? 3600) }
+        : {}),
+    };
+  }
+
+  /**
    * 异步决策（Phase 6.5）：与 `chooseAction` 同一套决策逻辑（同一 Belief / 参数 / 编码口径），
    * 但 K 世界评估经 `WorkerPool` 跨核分发（`decideSearchWithPool`），并带**全局截止**：
    * deadline（绝对时间戳）在进入时确定一次，所有分块共用 → 多核不会把单步搜索量放大 N 倍，
@@ -187,7 +262,8 @@ export class DanZeroSearchAgent implements Agent {
       throw new Error('DanZeroSearchAgent: legal 为空且不允许 pass，无法行动');
     }
     this.belief.update(observation);
-    const params = this.params ?? searchParametersForTier(this.tier);
+    const baseParams = this.params ?? searchParametersForTier(this.tier);
+    const params = this.effectiveParamsFor(observation, baseParams) ?? baseParams;
     // Phase 7：残局 rollout 窗口内用 rolloutBudgetMs 作为本步预算（否则用档位 budgetMs）
     const budgetMs =
       options.budgetMs ??
@@ -197,7 +273,7 @@ export class DanZeroSearchAgent implements Agent {
     const deadline = options.deadline ?? Date.now() + Math.max(0, budgetMs);
     const matchEquity = this.matchEquityOf(observation);
     const searchOptions: DanZeroSearchOptions = {
-      params: this.params,
+      params,
       now: this.now,
       useMinusOneForPassOnly: this.useMinusOneForPassOnly,
       forceQuick: this.forceQuick,

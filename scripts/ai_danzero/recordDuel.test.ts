@@ -44,6 +44,7 @@ const WORKERS = envNumber('RD_WORKERS', 8);
 const OPPONENT_RAW = envString('RD_OPPONENT', 'old');
 const OPPONENT = OPPONENT_RAW === 'B' || OPPONENT_RAW === 'expert' ? OPPONENT_RAW : 'old';
 const EQUITY = envNumber('RD_EQUITY', 0) !== 0;
+const ADAPTIVE = envNumber('RD_ADAPTIVE', 0) !== 0;
 const RECORD_PATH = envString('RD_RECORD_PATH', '/tmp/duel-record.jsonl.gz');
 const ROW_BUDGET = envNumber('RD_ROW_BUDGET', 64);
 
@@ -66,6 +67,7 @@ const CONFIG: DuelConfig = {
   refereeMaxPerGame: 0,
   recordGames: true,
   newMasterEquity: EQUITY,
+  newMasterAdaptive: ADAPTIVE,
 };
 
 describe('单局复式对决 — 过程存档（gzip JSONL）', () => {

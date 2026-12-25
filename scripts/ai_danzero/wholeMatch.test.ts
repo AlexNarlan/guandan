@@ -17,7 +17,9 @@
  * 环境变量：
  *   WM_PAIRS（对数，总场数=2×pairs，默认 100）、WM_WORKERS（默认 8）、
  *   WM_OPPONENT=old|expert（默认 old）、WM_MODE=search|forceQuick（默认 search）、
- *   WM_EQUITY=0|1（默认 1）、WM_RECORD=0|1（默认 0）、WM_RECORD_PATH（可选，gzip JSONL 输出路径）、
+ *   WM_EQUITY=0|1（默认 1）、WM_ADAPTIVE=0|1（默认 0；rollout 窗口按 swing 缩放算力）、
+ *   WM_RECORD=0|1（默认 0）、WM_RECORD_PATH（可选，gzip JSONL 输出路径）、
+ *   WM_RESULT_PATH（可选，逐场结果 gzip JSON，便于跨臂配对比较）、
  *   WM_SEED（默认 DEAL_SEED_BASE）、WM_TIER（默认 balanced）、WM_TRIGGER（默认 tactical）、
  *   WM_ROW_BUDGET（默认 64；<0 = 关闭）
  */
@@ -48,8 +50,10 @@ const WORKERS = envNumber('WM_WORKERS', 8);
 const OPPONENT = envString('WM_OPPONENT', 'old') === 'expert' ? 'expert' : 'old';
 const MODE = envString('WM_MODE', 'search') === 'forceQuick' ? 'forceQuick' : 'search';
 const EQUITY = envNumber('WM_EQUITY', 1) !== 0;
+const ADAPTIVE = envNumber('WM_ADAPTIVE', 0) !== 0;
 const RECORD = envNumber('WM_RECORD', 0) !== 0 || envString('WM_RECORD_PATH', '') !== '';
 const RECORD_PATH = envString('WM_RECORD_PATH', '');
+const RESULT_PATH = envString('WM_RESULT_PATH', '');
 const SEED = envNumber('WM_SEED', DEAL_SEED_BASE);
 const TIER = envString('WM_TIER', 'balanced') as 'balanced';
 const TRIGGER = envString('WM_TRIGGER', 'tactical') as 'tactical';
@@ -71,6 +75,7 @@ const CONFIG: WholeMatchConfig = {
   newMasterUseMinusOneForPassOnly: true,
   oldUseMinusOneForPassOnly: true,
   equity: EQUITY,
+  adaptiveCompute: ADAPTIVE,
   recordGames: RECORD,
   maxRounds: 200,
 };
@@ -136,13 +141,28 @@ describe('整场（过 A）对战基准 — 新大师 vs 旧大师/Expert', () =
     console.log(
       [
         `\n=== 整场（过 A）对战：pairs=${PAIRS} / ${matches} 场，workers=${WORKERS}，耗时 ${(elapsed / 1000).toFixed(1)}s ===`,
-        `新大师臂: mode=${MODE}, tier=${TIER}/${TRIGGER}, equity=${EQUITY}；对手: ${OPPONENT}；seed=${SEED}`,
+        `新大师臂: mode=${MODE}, tier=${TIER}/${TRIGGER}, equity=${EQUITY}, adaptive=${ADAPTIVE}；对手: ${OPPONENT}；seed=${SEED}`,
         `整场胜率: ${pct(wins / matches)}（${wins}/${matches}） cluster-95%CI [${pct(ci.low)}, ${pct(ci.high)}]`,
         `座位对调: seatMode=0(南北) ${pct(win0 / seat0.length)}（${win0}/${seat0.length}） | seatMode=1(东西) ${pct(win1 / seat1.length)}（${win1}/${seat1.length}）`,
         `回合胜率(参考): ${pct(newRoundWins / totalRounds)}（${newRoundWins}/${totalRounds}），对手 ${oldRoundWins}；平均每场 ${avgRounds.toFixed(1)} 局`,
         `平均单场 CPU 时间: ${(outcomes.reduce((acc, o) => acc + o.wallMs, 0) / matches / 1000).toFixed(1)}s；墙钟每场 ${(elapsed / matches / 1000).toFixed(1)}s`,
       ].join('\n'),
     );
+
+    if (RESULT_PATH !== '') {
+      const compact = outcomes.map((o) => ({
+        pairIndex: o.pairIndex,
+        seatMode: o.seatMode,
+        newWon: o.newWon,
+        rounds: o.rounds,
+        newRoundWins: o.newRoundWins,
+        oldRoundWins: o.oldRoundWins,
+        wallMs: o.wallMs,
+      }));
+      const gz = gzipSync(Buffer.from(JSON.stringify(compact), 'utf8'), { level: 6 });
+      writeFileSync(RESULT_PATH, gz);
+      console.log(`逐场结果: ${compact.length} 场 → ${RESULT_PATH}（gz ${(gz.length / 1e3).toFixed(1)}KB）`);
+    }
 
     if (RECORD) {
       const allRecords: RoundRecord[] = [];
