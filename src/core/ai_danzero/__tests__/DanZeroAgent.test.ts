@@ -301,13 +301,15 @@ describe('DanZeroAgent 决策接口', () => {
     expect([1, 2, 3]).toContain(outcome.ranking.upgrade);
   });
 
-  it('UI 第四档难度：选项顺序 / 文案 / 启发式回退档位映射正确', () => {
-    expect(AI_TIER_OPTIONS).toEqual(['easy', 'normal', 'hard', 'danzero']);
+  it('UI 档位：选项顺序 / 文案 / 启发式回退档位映射正确（含新大师树搜索档）', () => {
+    expect(AI_TIER_OPTIONS).toEqual(['easy', 'normal', 'hard', 'danzero', 'danzeroSearch']);
     expect(AI_TIER_LABELS.danzero).toBe('大师 · DanZero (神经网络)');
+    expect(AI_TIER_LABELS.danzeroSearch).toBe('新大师 · DanZero (树搜索)');
     expect(AI_TIER_LABELS.easy).toBe('简单');
     expect(AI_TIER_LABELS.normal).toBe('普通');
     expect(AI_TIER_LABELS.hard).toBe('困难');
     expect(heuristicDifficultyOf('danzero')).toBe('hard');
+    expect(heuristicDifficultyOf('danzeroSearch')).toBe('hard');
     expect(heuristicDifficultyOf('normal')).toBe('normal');
   });
 });

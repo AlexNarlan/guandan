@@ -84,6 +84,30 @@ export interface WorkerPoolOptions {
   readonly forceDistributed?: boolean;
   /** 覆盖是否支持 Worker（测试注入环境能力） */
   readonly supported?: boolean;
+  /** 可选：WASM 内核字节；提供时随 init 消息下发给各 Worker（worker 内启用 wasm 后端，失败回退 js） */
+  readonly wasmKernelBytes?: ArrayBuffer | null;
+}
+
+/** Worker init 消息（权重与可选内核字节各自拷贝，避免多 worker 共享/转移同一 buffer） */
+export interface WorkerInitPayload {
+  readonly type: 'init';
+  readonly weights: ArrayBuffer;
+  readonly kernel?: ArrayBuffer;
+}
+
+/** 构造 worker init 消息（拷贝权重/内核；主线程保留自己的副本） */
+export function workerInitPayload(
+  weightBuffer: ArrayBuffer,
+  kernelBytes: ArrayBuffer | null = null,
+): WorkerInitPayload {
+  if (kernelBytes === null) {
+    return { type: 'init', weights: weightBuffer.slice(0) };
+  }
+  return {
+    type: 'init',
+    weights: weightBuffer.slice(0),
+    kernel: kernelBytes.slice(0),
+  };
 }
 
 /**
@@ -177,6 +201,7 @@ export function mergeChunkResults(
 export class WorkerPool {
   private coreCount: number;
   private readonly weightBuffer: ArrayBuffer;
+  private readonly kernelBytes: ArrayBuffer | null;
   private readonly dispatcher: ChunkDispatcher;
   private readonly useCustomDispatcher: boolean;
   private readonly forceDistributed: boolean;
@@ -184,9 +209,12 @@ export class WorkerPool {
   private workers: Worker[] = [];
   private nextSession = 0;
   private initialized = false;
+  /** 在途 Worker 请求的拒绝回调（dispose 时统一拒绝，避免异步任务永久悬挂） */
+  private readonly pending = new Map<number, (error: Error) => void>();
 
   constructor(weightBuffer: ArrayBuffer, coreCount: number, options: WorkerPoolOptions = {}) {
     this.weightBuffer = weightBuffer;
+    this.kernelBytes = options.wasmKernelBytes ?? null;
     this.coreCount = clampCores(coreCount);
     this.useCustomDispatcher = options.dispatcher !== undefined;
     this.forceDistributed = options.forceDistributed ?? false;
@@ -277,8 +305,12 @@ export class WorkerPool {
     return mergeChunkResults(results);
   }
 
-  /** 释放所有 Worker */
+  /** 释放所有 Worker（同时拒绝在途请求，调用方的 await 不会永久挂起） */
   dispose(): void {
+    for (const reject of this.pending.values()) {
+      reject(new Error('WorkerPool: 已释放（dispose）'));
+    }
+    this.pending.clear();
     for (const worker of this.workers) worker.terminate();
     this.workers = [];
     this.initialized = false;
@@ -293,7 +325,7 @@ export class WorkerPool {
       this.workers.push(worker);
     }
     for (const worker of this.workers) {
-      worker.postMessage({ type: 'init', weights: this.weightBuffer.slice(0) });
+      worker.postMessage(workerInitPayload(this.weightBuffer, this.kernelBytes));
     }
   }
 
@@ -310,19 +342,27 @@ export class WorkerPool {
     const sessionId = this.nextSession;
     this.nextSession += 1;
     return new Promise<DistributedChunkResult>((resolve, reject) => {
-      const onMessage = (event: MessageEvent): void => {
+      const cleanup = (): void => {
+        this.pending.delete(sessionId);
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+      };
+      function onMessage(event: MessageEvent): void {
         const data = event.data as { type?: string; sessionId?: number };
         if (data?.type === 'chunkResult' && data.sessionId === sessionId) {
-          worker.removeEventListener('message', onMessage);
+          cleanup();
           const result = (event.data as { result: DistributedChunkResult }).result;
           resolve(result);
         }
-      };
-      const onError = (event: ErrorEvent): void => {
-        worker.removeEventListener('message', onMessage);
-        worker.removeEventListener('error', onError);
+      }
+      function onError(event: ErrorEvent): void {
+        cleanup();
         reject(new Error(event.message || 'Worker error'));
-      };
+      }
+      this.pending.set(sessionId, (error) => {
+        cleanup();
+        reject(error);
+      });
       worker.addEventListener('message', onMessage);
       worker.addEventListener('error', onError);
       worker.postMessage({

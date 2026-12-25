@@ -30,6 +30,7 @@ import {
   serializableSearchOptions,
   splitWorlds,
   supportsWorkers,
+  workerInitPayload,
   WorkerPool,
 } from './WorkerPool';
 import type { ChunkDispatcher, DistributedChunkResult } from './WorkerPool';
@@ -184,6 +185,99 @@ describe('纯切分 / 合并', () => {
     expect(clampCores(3)).toBe(2);
     expect(clampCores(4)).toBe(4);
     expect(clampCores(99)).toBe(4);
+  });
+
+  it('workerInitPayload：可选内核字节、独立副本（不共享/不转移原 buffer）', () => {
+    const weights = new Uint8Array([1, 2, 3, 4]).buffer;
+    const kernel = new Uint8Array([9, 8]).buffer;
+    const plain = workerInitPayload(weights);
+    expect(plain.type).toBe('init');
+    expect('kernel' in plain).toBe(false);
+    expect(plain.weights).not.toBe(weights);
+    expect(Array.from(new Uint8Array(plain.weights))).toEqual([1, 2, 3, 4]);
+
+    const withKernel = workerInitPayload(weights, kernel);
+    expect(withKernel.type).toBe('init');
+    expect(withKernel.kernel).not.toBe(kernel);
+    expect(withKernel.weights).not.toBe(weights);
+    expect(Array.from(new Uint8Array(withKernel.kernel!))).toEqual([9, 8]);
+
+    // 修改原 buffer 不影响 init 消息副本
+    new Uint8Array(weights)[0] = 42;
+    new Uint8Array(kernel)[0] = 7;
+    expect(new Uint8Array(withKernel.weights)[0]).toBe(1);
+    expect(new Uint8Array(withKernel.kernel!)[0]).toBe(9);
+  });
+
+  it('WorkerPool 接受 wasmKernelBytes 选项（构造/释放不抛错）', () => {
+    const pool = new WorkerPool(WEIGHTS_BUFFER, 2, {
+      supported: false,
+      wasmKernelBytes: new Uint8Array([1, 2, 3]).buffer,
+    });
+    expect(pool.activeCoreCount).toBe(2);
+    pool.dispose();
+  });
+});
+
+/** 伪 Worker：记录 init/search 消息与终止状态，供生命周期单测（不 spawn 真实线程） */
+class FakeWorker {
+  static instances: FakeWorker[] = [];
+  readonly messages: unknown[] = [];
+  terminated = false;
+  private readonly listeners = new Map<string, Set<(event: never) => void>>();
+  constructor() {
+    FakeWorker.instances.push(this);
+  }
+  postMessage(message: unknown): void {
+    this.messages.push(message);
+  }
+  addEventListener(type: string, listener: (event: never) => void): void {
+    const set = this.listeners.get(type) ?? new Set();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+  removeEventListener(type: string, listener: (event: never) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+  terminate(): void {
+    this.terminated = true;
+  }
+}
+
+describe('WorkerPool 生命周期（spawn / init 载荷 / dispose 取消）', () => {
+  it('spawn 出 N 个 Worker 并下发含 kernel 的 init；dispose 终止 Worker 且拒绝在途请求', async () => {
+    const g = globalThis as unknown as { Worker?: unknown };
+    const previousWorker = g.Worker;
+    FakeWorker.instances = [];
+    g.Worker = FakeWorker as unknown;
+    try {
+      const p = setup();
+      const kernelBytes = new Uint8Array([1, 2, 3]).buffer;
+      const pool = new WorkerPool(WEIGHTS_BUFFER, 2, { wasmKernelBytes: kernelBytes });
+      const pending = pool.runSearch({
+        model: MODEL,
+        observation: p.obs,
+        rootActions: p.root,
+        worlds: p.worlds,
+        params: p.params,
+        options: {},
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(FakeWorker.instances.length).toBe(2);
+      for (const worker of FakeWorker.instances) {
+        const init = worker.messages[0] as { type?: string; kernel?: ArrayBuffer };
+        expect(init.type).toBe('init');
+        expect(init.kernel?.byteLength).toBe(3);
+        const search = worker.messages[1] as { type?: string };
+        expect(search.type).toBe('search');
+      }
+      pool.dispose();
+      await expect(pending).rejects.toThrow('已释放');
+      expect(FakeWorker.instances.every((worker) => worker.terminated)).toBe(true);
+    } finally {
+      if (previousWorker === undefined) delete g.Worker;
+      else g.Worker = previousWorker;
+    }
   });
 });
 

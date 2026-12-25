@@ -41,11 +41,15 @@ import {
   suggestedDelayMs,
 } from './core/ai_v2/difficulty';
 import type { AiTier } from './core/ai_v2/difficulty';
-import type { Agent } from './core/ai_v2/types';
+import type { Agent, AgentAction } from './core/ai_v2/types';
 import { DanZeroAgent } from './core/ai_danzero/DanZeroAgent';
 import { DanZeroModel } from './core/ai_danzero/DanZeroModel';
+import { DanZeroSearchAgent } from './core/ai_danzero/DanZeroSearchAgent';
 import { decideSearchWithPool } from './core/ai_danzero/DanZeroSearchEngine';
 import type { DanZeroSearchResult } from './core/ai_danzero/DanZeroSearchEngine';
+import { loadOnlineMasterAssets, pickOnlineCoreCount } from './core/ai_danzero/onlineMaster';
+import type { OnlineMasterAssets } from './core/ai_danzero/onlineMaster';
+import danZeroKernelUrl from './core/ai_danzero/wasm/danzero_kernel.wasm?url';
 import { WorkerPool } from './workers/WorkerPool';
 import { loadWeightBuffer } from './utils/modelCache';
 import { SearchBenchmarkPanel } from './components/SearchBenchmarkPanel';
@@ -115,29 +119,80 @@ function loadDanZeroModel(): Promise<DanZeroModel> {
   return danZeroModelPromise;
 }
 
+/**
+ * 新大师（树搜索）线上资源：权重（IndexedDB 缓存）+ WASM SIMD 内核（失败自动回退 JS 后端）。
+ * 全页面共享同一 Promise；失败清空缓存，切换档位 / 重新选择可重试，期间由困难档启发式回退。
+ */
+let onlineMasterPromise: Promise<OnlineMasterAssets> | null = null;
+function loadOnlineMaster(): Promise<OnlineMasterAssets> {
+  if (onlineMasterPromise === null) {
+    onlineMasterPromise = loadOnlineMasterAssets({
+      weightsUrl: DANZERO_MODEL_URL,
+      kernelUrl: danZeroKernelUrl,
+      loadWeights: (url) => loadWeightBuffer(url),
+    }).catch((error: unknown) => {
+      onlineMasterPromise = null;
+      throw error;
+    });
+  }
+  return onlineMasterPromise;
+}
+
 interface AiRoster {
   readonly tier: AiTier;
   readonly round: GameRound;
   readonly agents: Record<AiSeat, Agent>;
+  /** 是否由「新大师（树搜索）」实机构建（false = 启发式回退 / 其他档位） */
+  readonly online: boolean;
 }
 
 /**
  * 为某一局的三位 AI 创建 Agent（切换难度 / 新一局时重建，记牌状态互不串局）：
  * - 简单 / 普通 / 困难：ai_v2 HeuristicAgent；
- * - 大师 DanZero：DanZeroAgent（共享异步加载的模型；未就绪时回退困难档启发式，加载完自动接管）。
+ * - 大师 DanZero：DanZeroAgent（共享异步加载的模型；未就绪时回退困难档启发式，加载完自动接管）；
+ * - 新大师 DanZero（树搜索）：DanZeroSearchAgent（异步决策 chooseActionAsync；
+ *   模型/内核未就绪时回退困难档启发式，就绪后重建花名册自动接管；可选多核 WorkerPool）。
  */
-function createAiRoster(round: GameRound, tier: AiTier): AiRoster {
+function createAiRoster(
+  round: GameRound,
+  tier: AiTier,
+  onlineAssets: OnlineMasterAssets | null = null,
+  pool: WorkerPool | null = null,
+): AiRoster {
   const config = aiConfigFor(tier);
-  const make = (seat: AiSeat): Agent =>
-    tier === 'danzero'
+  const make = (seat: AiSeat): Agent => {
+    if (tier === 'danzeroSearch') {
+      if (onlineAssets === null) {
+        return new HeuristicAgent({
+          config,
+          name: `ai_v2-hard-fallback-${seat}`,
+        });
+      }
+      return new DanZeroSearchAgent({
+        model: onlineAssets.model,
+        config,
+        tier: 'balanced',
+        triggerMode: 'tactical',
+        useMinusOneForPassOnly: true,
+        pool,
+        name: `search-${seat}`,
+      });
+    }
+    return tier === 'danzero'
       ? new DanZeroAgent({ modelLoader: loadDanZeroModel, config, name: `danzero-${seat}` })
       : new HeuristicAgent({
           config,
           name: `ai_v2-${heuristicDifficultyOf(tier)}-${seat}`,
         });
+  };
   const agents = {} as Record<AiSeat, Agent>;
   for (const seat of AI_SEATS) agents[seat] = make(seat);
-  return { tier, round, agents };
+  return {
+    tier,
+    round,
+    agents,
+    online: tier === 'danzeroSearch' && onlineAssets !== null,
+  };
 }
 
 /**
@@ -322,6 +377,16 @@ export default function App() {
   const [difficulty, setDifficulty] = useState<AiTier>('normal');
   /** DanZero 模型是否已就绪：就绪前大师档由困难级启发式平滑回退，就绪后自动接管 */
   const [danZeroReady, setDanZeroReady] = useState(false);
+  /** 新大师（树搜索）资源/多核池是否已就绪（未就绪时回退困难档启发式） */
+  const [searchMasterReady, setSearchMasterReady] = useState(false);
+  /** 新大师资源加载失败标记（UI 提示用；切换档位可重试） */
+  const [searchMasterError, setSearchMasterError] = useState(false);
+  /** 新大师主线程实际生效推理后端（wasm / js 回退；null = 未加载） */
+  const [onlineBackend, setOnlineBackend] = useState<'wasm' | 'js' | null>(null);
+  /** 新大师共享资源（模型 + 权重字节 + 内核字节） */
+  const onlineAssetsRef = useRef<OnlineMasterAssets | null>(null);
+  /** 新大师多核池（离开档位 / 卸载时释放；失败后置 null 走主线程内联） */
+  const poolRef = useRef<WorkerPool | null>(null);
   /** AI 花名册：按「难度档 + 当前 GameRound 实例」缓存（新一局 / 切难度时重建记牌状态） */
   const rosterRef = useRef<AiRoster | null>(null);
 
@@ -359,29 +424,27 @@ export default function App() {
   // （进贡 / 还贡展示期间暂停，展示结束后再正式进入首轮出牌；
   //  监控 / 观战点击【暂停】时冻结定时器，继续后重新计时恢复出牌）。
   // 防作弊隔离：AI 只读取 adapter 的 observeRound 生成的只读 Observation 与 legalActions 合法集合。
+  // 新大师（树搜索）走异步决策 chooseActionAsync（WorkerPool 跨核 + WASM），守卫：
+  //  - effect 清理（切难度 / 重开 / 暂停 / 卸载）后到达的结果直接丢弃；
+  //  - 结果落地前再次校验「同一局实例 + 仍轮到该座位 + 未结束」，避免陈旧动作污染局面；
+  //  - 多核/搜索异常时销毁可疑池并退回主线程内联重试一次，再失败则用公开合法候选兜底（绝不卡死）。
   useEffect(() => {
     if (!game || game.result || ceremony || paused) return;
     const turn = game.round.currentTurn;
     if (!isAiSeat(turn)) return;
 
     const delayMs = suggestedDelayMs(heuristicDifficultyOf(difficulty), Math.random);
-    const timer = window.setTimeout(() => {
-      const latest = gameRef.current;
-      if (!latest || latest.result) return;
-      if (latest.round.currentTurn !== turn) return;
-      const cachedRoster = rosterRef.current;
-      const roster =
-        cachedRoster && cachedRoster.tier === difficulty && cachedRoster.round === latest.round
-          ? cachedRoster
-          : createAiRoster(latest.round, difficulty);
-      rosterRef.current = roster;
-      const agent = roster.agents[turn];
+    let cancelled = false;
+
+    const applyAgentAction = (
+      latest: GameState,
+      action: AgentAction | null,
+      legal: ReturnType<typeof legalActions>,
+    ): void => {
       const before = latest.round.events.length;
-      const observation = observeRound(latest.round, turn);
-      const legal = legalActions(observation);
       let passed = false;
       try {
-        const action = agent.chooseAction(observation, legal.combos, legal.canPass);
+        if (action === null) throw new Error('AI 未返回动作');
         if (action === 'pass') {
           if (!legal.canPass) throw new Error('AI 在领出时返回 pass');
           latest.round.pass(turn);
@@ -409,10 +472,87 @@ export default function App() {
         playSound('pass');
       }
       commit(advanceState(latest));
+    };
+
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const latest = gameRef.current;
+      if (!latest || latest.result) return;
+      if (latest.round.currentTurn !== turn) return;
+      const onlineReady =
+        difficulty === 'danzeroSearch' && searchMasterReady && onlineAssetsRef.current !== null;
+      const cachedRoster = rosterRef.current;
+      const roster =
+        cachedRoster &&
+        cachedRoster.tier === difficulty &&
+        cachedRoster.round === latest.round &&
+        cachedRoster.online === onlineReady
+          ? cachedRoster
+          : createAiRoster(
+              latest.round,
+              difficulty,
+              onlineReady ? onlineAssetsRef.current : null,
+              onlineReady ? poolRef.current : null,
+            );
+      rosterRef.current = roster;
+      const agent = roster.agents[turn];
+      const observation = observeRound(latest.round, turn);
+      const legal = legalActions(observation);
+
+      if (agent instanceof DanZeroSearchAgent) {
+        const usedPool = poolRef.current;
+        void (async () => {
+          let action: AgentAction | null = null;
+          try {
+            action = await agent.chooseActionAsync(observation, legal.combos, legal.canPass);
+          } catch (error) {
+            if (cancelled) return; // 已被取消（切难度 / 重开 / 暂停 / 卸载 / 池释放）：丢弃，不重试
+            console.warn('新大师异步搜索失败，销毁多核池并退回主线程内联重试：', error);
+            if (poolRef.current !== null && poolRef.current === usedPool) {
+              poolRef.current.dispose();
+              poolRef.current = null;
+            }
+            // 同一花名册内其他新大师 Agent 也解绑已失效的池（全部退回主线程内联）
+            const rosterNow = rosterRef.current;
+            if (rosterNow !== null) {
+              for (const seat of AI_SEATS) {
+                const other = rosterNow.agents[seat];
+                if (other instanceof DanZeroSearchAgent) other.setPool(null);
+              }
+            } else {
+              agent.setPool(null);
+            }
+            try {
+              action = await agent.chooseActionAsync(observation, legal.combos, legal.canPass);
+            } catch (retryError) {
+              console.error('新大师内联搜索仍失败，使用公开合法候选兜底：', retryError);
+              action = null;
+            }
+          }
+          if (cancelled) return;
+          const nowLatest = gameRef.current;
+          if (!nowLatest || nowLatest.result) return;
+          if (nowLatest.round !== latest.round) return;
+          if (nowLatest.round.currentTurn !== turn) return;
+          applyAgentAction(nowLatest, action, legal);
+        })();
+        return;
+      }
+
+      let action: AgentAction | null = null;
+      try {
+        action = agent.chooseAction(observation, legal.combos, legal.canPass);
+      } catch (error) {
+        console.error('AI 行动异常：', error);
+      }
+      applyAgentAction(latest, action, legal);
     }, delayMs);
 
-    return () => window.clearTimeout(timer);
-  }, [game, difficulty, ceremony, paused]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [game, difficulty, ceremony, paused, searchMasterReady]);
 
   // 大师档（DanZero）：选中后异步加载本地权重；完成后 DanZeroAgent 自动接管出牌
   useEffect(() => {
@@ -429,6 +569,44 @@ export default function App() {
       cancelled = true;
     };
   }, [difficulty, danZeroReady]);
+
+  // 新大师（树搜索）：选中后异步装载 权重 + WASM 内核（失败回退 JS），并创建 WorkerPool；
+  // 离开该档位 / 卸载时释放 WorkerPool；就绪后花名册自动重建为 DanZeroSearchAgent。
+  useEffect(() => {
+    if (difficulty !== 'danzeroSearch') return;
+    let cancelled = false;
+    let createdPool: WorkerPool | null = null;
+    setSearchMasterError(false);
+    loadOnlineMaster()
+      .then((assets) => {
+        if (cancelled) return;
+        onlineAssetsRef.current = assets;
+        try {
+          createdPool = new WorkerPool(
+            assets.weightBuffer,
+            pickOnlineCoreCount(),
+            assets.kernelBytes !== null ? { wasmKernelBytes: assets.kernelBytes } : {},
+          );
+          poolRef.current = createdPool;
+        } catch (error) {
+          console.warn('新大师 WorkerPool 创建失败，将退回主线程内联搜索：', error);
+          poolRef.current = null;
+        }
+        setOnlineBackend(assets.backend);
+        setSearchMasterReady(true);
+      })
+      .catch((error: unknown) => {
+        console.warn('新大师资源加载失败，暂由困难级 AI 代打：', error);
+        if (!cancelled) setSearchMasterError(true);
+      });
+    return () => {
+      cancelled = true;
+      if (createdPool !== null) createdPool.dispose();
+      if (poolRef.current === createdPool) poolRef.current = null;
+      onlineAssetsRef.current = null;
+      setSearchMasterReady(false);
+    };
+  }, [difficulty]);
 
   // 进贡 / 还贡桌面展示：停留 2.8 秒后自动进入首轮出牌（也可点【立即开始】提前跳过）
   useEffect(() => {
@@ -1068,7 +1246,13 @@ export default function App() {
         difficultyNote={
           difficulty === 'danzero' && !danZeroReady
             ? 'DanZero 权重加载中…（暂由困难级 AI 代打，就绪后自动接管）'
-            : null
+            : difficulty === 'danzeroSearch'
+              ? searchMasterReady
+                ? `新大师已启用：神经网络 + 树搜索（${onlineBackend === 'wasm' ? 'WASM 加速' : 'JS 回退'}${poolRef.current ? ` · ${poolRef.current.activeCoreCount} 核并行` : ' · 单线程内联'}）`
+                : searchMasterError
+                  ? '新大师资源加载失败，暂由困难级 AI 代打（可重新选择该档位重试）'
+                  : '新大师资源加载中…（暂由困难级 AI 代打，就绪后自动接管）'
+              : null
         }
         benchmark={benchmarkPanel}
         planCount={planCount}

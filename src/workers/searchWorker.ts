@@ -13,6 +13,7 @@
 
 import { DanZeroModel } from '../core/ai_danzero/DanZeroModel';
 import { evaluateSearchChunk } from '../core/ai_danzero/DanZeroSearchEngine';
+import { DanZeroWasmKernel } from '../core/ai_danzero/wasm/kernel';
 import type {
   DanZeroSearchOptions,
   DanZeroSearchParameters,
@@ -28,10 +29,12 @@ interface WorkerScope {
 
 const scope = self as unknown as WorkerScope;
 
-/** init：一次性下发权重字节 */
+/** init：一次性下发权重字节（+ 可选 WASM 内核字节） */
 interface WorkerInitMessage {
   readonly type: 'init';
   readonly weights: ArrayBuffer;
+  /** Phase 6 线上：WASM SIMD 内核字节；缺省或失败回退 JS 后端 */
+  readonly kernel?: ArrayBuffer;
 }
 
 /** init 完成回执 */
@@ -87,7 +90,17 @@ scope.addEventListener('message', (event: MessageEvent) => {
   const data = event.data as InboundMessage;
   if (data.type === 'init') {
     try {
-      model = new DanZeroModel(data.weights);
+      let next: DanZeroModel;
+      if (data.kernel) {
+        // WASM 内核（SIMD）优先；实例化失败自动回退纯 JS 后端（不抛错）
+        const kernel = DanZeroWasmKernel.tryInstantiate(data.kernel, data.weights);
+        next = kernel
+          ? new DanZeroModel(data.weights, { backend: 'wasm', wasmKernel: kernel })
+          : new DanZeroModel(data.weights);
+      } else {
+        next = new DanZeroModel(data.weights);
+      }
+      model = next;
       weightsReceived = true;
       const ready: WorkerReadyMessage = { type: 'ready', ok: true };
       scope.postMessage(ready);

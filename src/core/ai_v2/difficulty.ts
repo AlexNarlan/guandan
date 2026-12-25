@@ -29,15 +29,23 @@ export const DIFFICULTY_LABELS: Readonly<Record<Difficulty, string>> = Object.fr
 });
 
 /**
- * 界面可选 AI 档位（第四档 = DanZero 纯二进制 Q 网络）：
+ * 界面可选 AI 档位（第四档 = DanZero 纯二进制 Q 网络；第五档 = 新大师 树搜索版）：
  * - easy / normal / hard：ai_v2 启发式三档（见上表）；
  * - danzero：大师 · DanZero (神经网络)，由 DanZeroAgent 批量前向推演驱动；
- *   进还贡与模型未就绪时的回退沿用困难档启发式配置。
+ * - danzeroSearch：新大师 · DanZero (树搜索)，由 DanZeroSearchAgent 异步驱动
+ *   （NN + PIMC 树搜索 + 残局 rollout 改判层；WASM SIMD 加速 + WorkerPool 多核 + 主线程内联回退）；
+ * 进还贡与模型未就绪时的回退沿用困难档启发式配置。
  */
-export type AiTier = Difficulty | 'danzero';
+export type AiTier = Difficulty | 'danzero' | 'danzeroSearch';
 
-/** 设置面板下拉框选项顺序：简单 → 普通 → 困难 → 大师 DanZero */
-export const AI_TIER_OPTIONS: readonly AiTier[] = Object.freeze(['easy', 'normal', 'hard', 'danzero']);
+/** 设置面板下拉框选项顺序：简单 → 普通 → 困难 → 大师 DanZero → 新大师 DanZero 树搜索 */
+export const AI_TIER_OPTIONS: readonly AiTier[] = Object.freeze([
+  'easy',
+  'normal',
+  'hard',
+  'danzero',
+  'danzeroSearch',
+]);
 
 /** 设置面板下拉框文案 */
 export const AI_TIER_LABELS: Readonly<Record<AiTier, string>> = Object.freeze({
@@ -45,11 +53,12 @@ export const AI_TIER_LABELS: Readonly<Record<AiTier, string>> = Object.freeze({
   normal: DIFFICULTY_LABELS.normal,
   hard: DIFFICULTY_LABELS.hard,
   danzero: '大师 · DanZero (神经网络)',
+  danzeroSearch: '新大师 · DanZero (树搜索)',
 });
 
-/** 档位对应的启发式难度：大师档沿用困难档配置（回退策略 / 进还贡 / 思考节拍） */
+/** 档位对应的启发式难度：DanZero 档位沿用困难档配置（回退策略 / 进还贡 / 思考节拍） */
 export function heuristicDifficultyOf(tier: AiTier): Difficulty {
-  return tier === 'danzero' ? 'hard' : tier;
+  return tier === 'danzero' || tier === 'danzeroSearch' ? 'hard' : tier;
 }
 
 /** 各难度档相对基础配置的覆盖项（按规格第 7 节表格） */
