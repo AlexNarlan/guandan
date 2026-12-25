@@ -2,8 +2,23 @@
 /**
  * 残差 top-2 策略头的 TS 运行时（供 actor 采样/评估；格式见 ppo/head_io.py 的 PPOH 二进制）。
  * logits = Q/τ + f(s, a1, a2, Q)；f 为 trunk(Linear+Tanh ×L) + logit_head(Linear→2)。
+ *
+ * 前向优先级：WASM SIMD 内核（`headWasm.ts`，固定维度 623→512→512→512→256→2）→ JS f64 回退。
+ * 后端选择：构造参数 backend / 环境变量 HEAD_BACKEND（auto 默认）；内核路径 kernelPath /
+ * kernelBytes / 环境变量 HEAD_KERNEL_WASM（默认 scripts/ai_danzero/ppo/wasm/head_kernel.wasm）。
+ * 内核缺失、损坏或头结构不匹配时自动回退 JS（显式 backend='wasm' 则报错）。
  */
 import { readFileSync } from 'node:fs';
+import {
+  HEAD_WASM_ACTION_DIM,
+  HEAD_WASM_INPUT_DIM,
+  HEAD_WASM_STATE_DIM,
+  HEAD_WASM_TOTAL_FLOATS,
+  ResidualHeadWasmKernel,
+  defaultHeadBackend,
+  loadHeadKernelBytes,
+} from './headWasm';
+import type { HeadBackend, HeadWasmKernelSource } from './headWasm';
 
 export interface ResidualHeadMeta {
   readonly config: {
@@ -18,6 +33,15 @@ export interface ResidualHeadMeta {
   readonly input_dim: number;
 }
 
+export interface ResidualHeadRuntimeOptions {
+  /** auto（默认：优先 WASM，失败回退 JS）/ wasm（强制，失败抛错）/ js（强制 JS） */
+  readonly backend?: HeadBackend;
+  /** 内核路径；null = 禁用 WASM；缺省用环境变量 HEAD_KERNEL_WASM 或仓库默认路径 */
+  readonly kernelPath?: string | null;
+  /** 直接传入内核字节或已编译 Module（优先于 kernelPath） */
+  readonly kernelBytes?: HeadWasmKernelSource;
+}
+
 interface LinearLayer {
   readonly inDim: number;
   readonly outDim: number;
@@ -25,16 +49,67 @@ interface LinearLayer {
   readonly bias: Float32Array;
 }
 
+/** 内核固定支持的层结构（与 head_kernel.rs 的常量严格一致） */
+const KERNEL_LAYER_SHAPES: ReadonlyArray<readonly [number, number]> = [
+  [512, 623],
+  [512, 512],
+  [512, 512],
+  [256, 512],
+  [2, 256],
+];
+
+function kernelCompatible(meta: ResidualHeadMeta, layers: readonly LinearLayer[]): boolean {
+  const c = meta.config;
+  if (
+    c.state_dim !== HEAD_WASM_STATE_DIM ||
+    c.action_dim !== HEAD_WASM_ACTION_DIM ||
+    c.k !== 2 ||
+    c.out_hidden !== 256 ||
+    meta.input_dim !== HEAD_WASM_INPUT_DIM
+  ) {
+    return false;
+  }
+  if (!Array.isArray(c.hidden) || c.hidden.length !== 3 || c.hidden.some((d) => d !== 512)) {
+    return false;
+  }
+  if (layers.length !== KERNEL_LAYER_SHAPES.length) return false;
+  for (let i = 0; i < layers.length; i += 1) {
+    const [outDim, inDim] = KERNEL_LAYER_SHAPES[i];
+    if (layers[i].outDim !== outDim || layers[i].inDim !== inDim) return false;
+  }
+  return true;
+}
+
+function flattenWeights(layers: readonly LinearLayer[]): Float32Array {
+  const total = layers.reduce((sum, layer) => sum + layer.weight.length + layer.bias.length, 0);
+  if (total !== HEAD_WASM_TOTAL_FLOATS) {
+    throw new Error(
+      `ResidualHeadRuntime: 权重总数 ${total} 与 WASM 内核布局 ${HEAD_WASM_TOTAL_FLOATS} 不一致`,
+    );
+  }
+  const flat = new Float32Array(total);
+  let offset = 0;
+  for (const layer of layers) {
+    flat.set(layer.weight, offset);
+    offset += layer.weight.length;
+    flat.set(layer.bias, offset);
+    offset += layer.bias.length;
+  }
+  return flat;
+}
+
 export class ResidualHeadRuntime {
   readonly meta: ResidualHeadMeta;
   readonly tau: number;
   private readonly layers: LinearLayer[];
+  private wasm: ResidualHeadWasmKernel | null;
+  private wasmBroken = false;
 
-  static fromFile(path: string): ResidualHeadRuntime {
-    return new ResidualHeadRuntime(readFileSync(path));
+  static fromFile(path: string, options?: ResidualHeadRuntimeOptions): ResidualHeadRuntime {
+    return new ResidualHeadRuntime(readFileSync(path), options);
   }
 
-  constructor(bytes: Uint8Array) {
+  constructor(bytes: Uint8Array, options: ResidualHeadRuntimeOptions = {}) {
     if (bytes.length < 8 || String.fromCharCode(...bytes.subarray(0, 4)) !== 'PPOH') {
       throw new Error('ResidualHeadRuntime: 非法文件（缺少 PPOH magic）');
     }
@@ -66,10 +141,42 @@ export class ResidualHeadRuntime {
       throw new Error(`ResidualHeadRuntime: 字节未完全解析（${offset}/${bytes.byteLength}）`);
     }
     this.layers = layers;
+    this.wasm = this.initWasm(layers, options);
   }
 
-  /** 前向：state513 + a1(54) + a2(54) + q1,q2 → logits(2) = Q/τ + f(...) */
-  forward(
+  /** 当前实际前向后端：'wasm'（SIMD 内核）或 'js'（f64 回退） */
+  get backend(): 'wasm' | 'js' {
+    return this.wasm !== null && !this.wasmBroken ? 'wasm' : 'js';
+  }
+
+  private initWasm(
+    layers: readonly LinearLayer[],
+    options: ResidualHeadRuntimeOptions,
+  ): ResidualHeadWasmKernel | null {
+    const backend = options.backend ?? defaultHeadBackend();
+    if (backend === 'js') return null;
+    const compatible =
+      kernelCompatible(this.meta, layers) &&
+      Number.isFinite(this.tau) &&
+      this.tau !== 0;
+    if (!compatible) {
+      if (backend === 'wasm') {
+        throw new Error('ResidualHeadRuntime: 头结构/τ 与 WASM 内核不兼容（无法强制 wasm 后端）');
+      }
+      return null;
+    }
+    try {
+      const weights = flattenWeights(layers);
+      const source = options.kernelBytes ?? loadHeadKernelBytes(options.kernelPath);
+      return ResidualHeadWasmKernel.instantiate(source, weights, this.tau);
+    } catch (error) {
+      if (backend === 'wasm') throw error;
+      return null; // auto：内核缺失/损坏 → 回退 JS
+    }
+  }
+
+  /** JS f64 回退前向（与历史实现逐值一致） */
+  private forwardJs(
     state: ArrayLike<number>,
     a1: ArrayLike<number>,
     a2: ArrayLike<number>,
@@ -98,6 +205,25 @@ export class ResidualHeadRuntime {
       current = next;
     }
     return [q1 / this.tau + current[0], q2 / this.tau + current[1]];
+  }
+
+  /** 前向：state513 + a1(54) + a2(54) + q1,q2 → logits(2) = Q/τ + f(...)（优先 WASM） */
+  forward(
+    state: ArrayLike<number>,
+    a1: ArrayLike<number>,
+    a2: ArrayLike<number>,
+    q1: number,
+    q2: number,
+  ): [number, number] {
+    if (this.wasm !== null && !this.wasmBroken) {
+      try {
+        return this.wasm.forward(state, a1, a2, q1, q2);
+      } catch {
+        // 内核运行时异常：本次及后续回退 JS，保证训练不中断
+        this.wasmBroken = true;
+      }
+    }
+    return this.forwardJs(state, a1, a2, q1, q2);
   }
 }
 

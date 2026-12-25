@@ -19,6 +19,7 @@ import type { MatchEquityState, MatchEquityTable } from '../../../src/core/ai_da
 import { DanZeroModel } from '../../../src/core/ai_danzero/DanZeroModel';
 import { DanZeroWasmKernel } from '../../../src/core/ai_danzero/wasm/kernel';
 import { ResidualHeadRuntime } from './headRuntime';
+import type { HeadBackend } from './headWasm';
 import { defaultTributeStrategy, prevRoundResult } from './actorCore';
 import type { EpisodeDescriptor } from './actorCore';
 import type { TributeChoiceStrategies } from '../../../src/core/TributeManager';
@@ -39,6 +40,8 @@ export function loadEvalAssets(options: {
   readonly descriptorsPath: string;
   readonly weightsPath?: string;
   readonly kernelPath?: string;
+  readonly headBackend?: HeadBackend;
+  readonly headKernelPath?: string | null;
 }): EvalAssets {
   const weightsPath = options.weightsPath ?? `${process.cwd()}/public/models/danzero_weights.bin`;
   const kernelPath =
@@ -51,7 +54,10 @@ export function loadEvalAssets(options: {
   };
   return {
     model,
-    head: ResidualHeadRuntime.fromFile(options.headPath),
+    head: ResidualHeadRuntime.fromFile(options.headPath, {
+      backend: options.headBackend,
+      kernelPath: options.headKernelPath,
+    }),
     descriptors: raw.descriptors,
     equityTable: createMatchEquityTable(),
     tributeStrategy: defaultTributeStrategy(),
@@ -196,11 +202,15 @@ export function runEvalPairs(options: {
   readonly headPath: string;
   readonly descriptorsPath: string;
   readonly pairOffset?: number;
+  readonly headBackend?: HeadBackend;
+  readonly headKernelPath?: string | null;
 }): EvalSummary {
   const startedAt = Date.now();
   const assets = loadEvalAssets({
     headPath: options.headPath,
     descriptorsPath: options.descriptorsPath,
+    headBackend: options.headBackend,
+    headKernelPath: options.headKernelPath,
   });
   const pairValues: number[] = [];
   let headDiverges = 0;
@@ -251,12 +261,19 @@ export function runEvalCli(argv: readonly string[]): EvalSummary {
     const i = argv.indexOf(name);
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback;
   };
+  const headBackendRaw = arg('--head-backend', '');
+  if (headBackendRaw !== '' && headBackendRaw !== 'auto' && headBackendRaw !== 'wasm' && headBackendRaw !== 'js') {
+    throw new Error(`evalCli: 非法 --head-backend=${headBackendRaw}（可选 auto|wasm|js）`);
+  }
+  const headKernelRaw = arg('--head-kernel', '');
   const summary = runEvalPairs({
     pairs: Number(arg('--pairs', '100')),
     seed: Number(arg('--seed', '777')),
     headPath: arg('--head'),
     descriptorsPath: arg('--descriptors', 'scripts/ai_danzero/out/episodeDescriptors.json'),
     pairOffset: Number(arg('--pair-offset', '0')),
+    headBackend: (headBackendRaw === '' ? undefined : headBackendRaw) as HeadBackend | undefined,
+    headKernelPath: headKernelRaw === '' ? undefined : headKernelRaw,
   });
   const out = arg('--out');
   if (out !== '') writeFileSync(out, JSON.stringify(summary, null, 1));

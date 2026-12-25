@@ -41,6 +41,7 @@ import {
 import type { MatchEquityState, MatchEquityTable } from '../../../src/core/ai_danzero/MatchEquity';
 import { DanZeroWasmKernel } from '../../../src/core/ai_danzero/wasm/kernel';
 import { ResidualHeadRuntime, logprob2, softmax2 } from './headRuntime';
+import type { HeadBackend } from './headWasm';
 import type { Card, Combo, Level } from '../../../src/core/types';
 import type { Seat as RelSeat } from '../../../src/core/ai_v2/types';
 import type { Seat as EngineSeat } from '../../../src/core/Deck';
@@ -122,6 +123,10 @@ export function loadActorAssets(options: {
   readonly weightsPath?: string;
   readonly kernelPath?: string;
   readonly useWasm?: boolean;
+  /** 残差头后端（默认 auto：优先 WASM SIMD，失败回退 JS） */
+  readonly headBackend?: HeadBackend;
+  /** 残差头 WASM 内核路径（null = 禁用内核，强制 JS） */
+  readonly headKernelPath?: string | null;
 }): ActorAssets {
   const weightsPath =
     options.weightsPath ?? resolve(process.cwd(), 'public/models/danzero_weights.bin');
@@ -140,7 +145,12 @@ export function loadActorAssets(options: {
   };
   return {
     model,
-    head: options.headPath ? ResidualHeadRuntime.fromFile(options.headPath) : null,
+    head: options.headPath
+      ? ResidualHeadRuntime.fromFile(options.headPath, {
+          backend: options.headBackend,
+          kernelPath: options.headKernelPath,
+        })
+      : null,
     descriptors: raw.descriptors,
     equityTable: createMatchEquityTable(),
     tributeStrategy: defaultTributeStrategy(),
@@ -368,6 +378,8 @@ export interface RunActorOptions {
   readonly weightsPath?: string;
   readonly kernelPath?: string;
   readonly useWasm?: boolean;
+  readonly headBackend?: HeadBackend;
+  readonly headKernelPath?: string | null;
 }
 
 export interface ActorSummary {
@@ -391,6 +403,8 @@ export function runActorBatch(options: RunActorOptions): ActorSummary {
     weightsPath: options.weightsPath,
     kernelPath: options.kernelPath,
     useWasm: options.useWasm,
+    headBackend: options.headBackend,
+    headKernelPath: options.headKernelPath,
   });
   const results: EpisodeResult[] = [];
   for (let i = 0; i < options.episodes; i += 1) {

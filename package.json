@@ -11,6 +11,7 @@
     "test:watch": "vitest",
     "lint": "oxlint",
     "build:wasm": "bash src/core/ai_danzero/wasm/build.sh",
+    "build:head-wasm": "bash scripts/ai_danzero/ppo/wasm/build.sh",
     "preview": "vite preview"
   },
   "dependencies": {
