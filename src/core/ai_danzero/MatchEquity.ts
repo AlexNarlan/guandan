@@ -208,6 +208,21 @@ export class MatchEquityTable {
     return { matchWinner: null, next: t.next, equity: this.value(t.next) };
   }
 
+  /**
+   * 状态摆幅（整场权益杠杆）：本局「赢或输」带来的期望权益变化量
+   * `Σ P(outcome) · |afterRound(...).equity − value(state)|`；
+   * 可用于按局面重要度分配算力（打 A 局通常明显大于开局 2:2）。
+   */
+  swing(state: MatchEquityState): number {
+    const base = this.value(state);
+    let sum = 0;
+    for (const k of [1, 2, 3] as const) {
+      sum += this.winRate * this.winDist[k] * Math.abs(this.afterRound(state, 'me', k).equity - base);
+      sum += (1 - this.winRate) * this.lossDist[k] * Math.abs(this.afterRound(state, 'opp', k).equity - base);
+    }
+    return sum;
+  }
+
   private solve(): Float64Array {
     const n = R * R * 2;
     const A = new Float64Array(n * n);

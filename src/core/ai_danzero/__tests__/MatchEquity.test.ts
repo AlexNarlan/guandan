@@ -17,6 +17,7 @@ import {
   matchEquityStateOf,
 } from '../MatchEquity';
 import type { MatchEquityState } from '../MatchEquity';
+import { NORMAL_RANKS } from '../../types';
 import { serializableSearchOptions } from '../../../workers/WorkerPool';
 
 const TABLE = createMatchEquityTable();
@@ -218,6 +219,29 @@ describe('MatchEquity — Observation 上下文派生 & Worker 序列化', () =>
     });
     expect(stripped).toEqual({ useMinusOneForPassOnly: true });
     expect('matchEquity' in stripped).toBe(false);
+  });
+
+  it('swing（状态摆幅）：全状态有限且 ≥0；接近 A 的局面摆幅显著更大（2:2≈0.053, K:K≈0.127, A:A≈0.170）', () => {
+    for (const myLevel of NORMAL_RANKS) {
+      for (const oppLevel of NORMAL_RANKS) {
+        for (const activeIsMine of [true, false]) {
+          const s = TABLE.swing({ myLevel, oppLevel, activeIsMine });
+          expect(Number.isFinite(s)).toBe(true);
+          expect(s).toBeGreaterThanOrEqual(0);
+        }
+      }
+    }
+    const initial = TABLE.swing({ myLevel: '2', oppLevel: '2', activeIsMine: true });
+    expect(initial).toBeGreaterThan(0);
+    // 接近 A 的胶着状态：摆幅 ≈ 2.4×~3.2×（算力分配依据）
+    expect(TABLE.swing({ myLevel: 'K', oppLevel: 'K', activeIsMine: true })).toBeGreaterThan(initial * 2);
+    expect(TABLE.swing({ myLevel: 'A', oppLevel: 'A', activeIsMine: true })).toBeGreaterThan(initial * 3);
+    expect(TABLE.swing({ myLevel: 'A', oppLevel: 'K', activeIsMine: true })).toBeGreaterThan(initial * 2);
+    expect(TABLE.swing({ myLevel: 'K', oppLevel: 'A', activeIsMine: false })).toBeGreaterThan(initial * 2);
+    // 一边倒（A vs 2）摆幅反而小（权益已接近 0/1，单局胜负影响有限）
+    expect(TABLE.swing({ myLevel: 'A', oppLevel: '2', activeIsMine: true })).toBeLessThan(
+      TABLE.swing({ myLevel: 'A', oppLevel: 'A', activeIsMine: true }),
+    );
   });
 });
 
