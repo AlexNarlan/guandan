@@ -29,6 +29,7 @@ import { loadAIConfig } from '../../src/core/ai_v2/config';
 import type { AIConfig } from '../../src/core/ai_v2/config';
 import { configForDifficulty } from '../../src/core/ai_v2/difficulty';
 import { playRound } from '../../src/core/ai_v2/harness';
+import { engineSeatOf } from '../../src/core/ai_v2/seats';
 import type {
   Agent,
   AgentAction,
@@ -47,6 +48,8 @@ import type { QProbeSink } from './qProbe';
 import { OracleSearchAgent } from './oracleAgent';
 import { HeuristicAgent } from '../../src/core/ai_v2/decision';
 import { DanZeroWasmKernel } from '../../src/core/ai_danzero/wasm/kernel';
+import { createMatchEquityTable } from '../../src/core/ai_danzero/MatchEquity';
+import type { MatchEquityTable } from '../../src/core/ai_danzero/MatchEquity';
 
 export const DEAL_SEED_BASE = 20261221;
 export const TUNED_JSON_PATH = resolve(process.cwd(), 'src/core/ai_v2/tunedParams.json');
@@ -100,6 +103,13 @@ export interface DuelConfig {
    * （assets.duelConfig = configForDifficulty('hard', tuned)，与 danzeroVsExpertBenchmark 同一对手）。
    */
   readonly oldMasterExpert?: boolean;
+  /**
+   * 过程存档：true 时每局 outcome 附带 `record`（初始手牌 + 每手出牌 + 结算），
+   * 主线程可落盘为 gzip JSONL，供离线分析出牌失误（字段与整场基准 RoundRecord 同构）。
+   */
+  readonly recordGames?: boolean;
+  /** Phase 7 权益化（单局基准可选）：true 时新大师 rollout 终局收益改用整场权益表（需 observation.teamLevels） */
+  readonly newMasterEquity?: boolean;
 }
 
 /** 可被 timedSearchAgent 包裹的搜索 Agent（DanZeroSearchAgent / OracleSearchAgent 均满足） */
@@ -377,6 +387,13 @@ function oldArmModel(assets: DuelAssets): DanZeroModel {
   return assets.oldModel ?? assets.model;
 }
 
+/** 进程内共享的整场权益表（单局基准 newMasterEquity=true 时使用） */
+let duelEquityTable: MatchEquityTable | null = null;
+function duelSharedEquityTable(): MatchEquityTable {
+  if (duelEquityTable === null) duelEquityTable = createMatchEquityTable();
+  return duelEquityTable;
+}
+
 function loadModelFrom(path: string, useWasm: boolean): DanZeroModel {
   const bytes = readFileSync(path);
   // Phase 6/7 基准加速：MASTER_DUEL_WASM=1 → 走 WASM SIMD 内核（缺省仍为 js，历史结果不变）
@@ -486,6 +503,43 @@ export function timedSearchAgent(
 }
 
 /** 单局结果（可跨 worker 结构化克隆，主线程按此聚合） */
+/** 单局过程记录（recordGames=true 时挂在 GameOutcome.record；与整场 RoundRecord 同构，便于共用分析脚本） */
+export interface DuelGameRecord {
+  readonly dealIndex: number;
+  readonly roundIndex: number;
+  readonly level: string;
+  readonly firstLead: string;
+  /** 本局新大师相对座位（0/2 或 1/3） */
+  readonly newMasterSeats: readonly number[];
+  /** 初始手牌（牌 id） */
+  readonly hands: Readonly<Record<string, readonly string[]>>;
+  readonly events: readonly {
+    /** 绝对方位名 north/east/south/west */
+    readonly seat: string;
+    /** null = pass */
+    readonly action: null | {
+      readonly type: string;
+      readonly key: number;
+      readonly size: number;
+      readonly cards: readonly string[];
+    };
+    readonly remaining: number;
+    readonly leading: boolean;
+  }[];
+  readonly result: {
+    readonly winningTeam: string;
+    readonly upgrade: number;
+    readonly first: string;
+    readonly second: string;
+    readonly third: string | null;
+    readonly fourth: string | null;
+    readonly isDoubleDown: boolean;
+    readonly nextLevel: string;
+    readonly teamLevelsAfter: { readonly northSouth: string; readonly eastWest: string };
+  };
+  readonly newWon: boolean;
+}
+
 export interface GameOutcome {
   readonly dealIndex: number;
   readonly roundIndex: number;
@@ -502,6 +556,8 @@ export interface GameOutcome {
   readonly refereeDeltas?: readonly number[];
   /** E2c Q 校准样本（qCalibration=true 时提供） */
   readonly qCalib?: QCalibData;
+  /** 过程记录（config.recordGames=true 时提供） */
+  readonly record?: DuelGameRecord;
 }
 
 /** 跑一局并返回结构化结果（进度 / 统计全部在主线程聚合） */
@@ -564,6 +620,7 @@ export function runDuelGame(
                 params: config.newMasterParams,
                 useMinusOneForPassOnly: qFlag,
                 forceQuick: config.newMasterForceQuick === true,
+                matchEquityTable: config.newMasterEquity === true ? duelSharedEquityTable() : null,
                 name: `new-master-${seat}`,
               });
         agent = timedSearchAgent(searchAgent, newTimer, newModes, {
@@ -664,6 +721,53 @@ export function runDuelGame(
     qCalib = { maxQ, chosenQ, realized, seat: seatArr };
   }
 
+  let record: DuelGameRecord | undefined;
+  if (config.recordGames === true) {
+    const res = outcome.result;
+    record = {
+      dealIndex,
+      roundIndex,
+      level: String(deal.level),
+      firstLead: String(deal.firstLead),
+      newMasterSeats: newSeats.slice(),
+      hands: {
+        north: deal.hands.north.map((c) => c.id),
+        east: deal.hands.east.map((c) => c.id),
+        south: deal.hands.south.map((c) => c.id),
+        west: deal.hands.west.map((c) => c.id),
+      },
+      events: outcome.playHistory.map((rec) => ({
+        seat: engineSeatOf(rec.seat, 'north'),
+        action:
+          rec.combo === null
+            ? null
+            : {
+                type: rec.combo.type,
+                key: rec.combo.key,
+                size: rec.combo.size,
+                cards: rec.combo.cards.map((card) => card.id),
+              },
+        remaining: rec.remaining,
+        leading: rec.leading,
+      })),
+      result: {
+        winningTeam: String(res.winningTeam),
+        upgrade: res.upgrade,
+        first: String(res.first),
+        second: String(res.second),
+        third: res.third === null ? null : String(res.third),
+        fourth: res.fourth === null ? null : String(res.fourth),
+        isDoubleDown: res.isDoubleDown,
+        nextLevel: String(res.nextLevel),
+        teamLevelsAfter: {
+          northSouth: String(res.teamLevelsAfter.northSouth),
+          eastWest: String(res.teamLevelsAfter.eastWest),
+        },
+      },
+      newWon,
+    };
+  }
+
   return {
     dealIndex,
     roundIndex,
@@ -677,6 +781,7 @@ export function runDuelGame(
     probe: probeCollector ? finalizeProbe(probeCollector) : undefined,
     refereeDeltas,
     qCalib,
+    ...(record !== undefined ? { record } : {}),
   };
 }
 
