@@ -3,7 +3,7 @@
  * 整场（打过 A）对战基准 — 新大师（DanZeroSearchAgent balanced/tactical + rollout 层） vs 旧大师（DanZeroAgent）或困难档 Expert。
  *
  * 口径：
- * - 整场：双方级数 2:2 起，发牌 → 进贡/还贡（TributeManager，AI 还贡与双贡优先挑牌与 App 一致）→ 打一局 →
+ * - 整场：双方级数 2:2 起，发牌 → 进贡/还贡（TributeManager 标准双贡规则：头游还牌→大贡者、二游还牌→小贡者，与 App 一致）→ 打一局 →
  *   按引擎规则升级/过 A → 下一局；直到某队「自己的 A 局 + 搭档非末游」获胜（RoundResult.passedA）→ 该队赢下整场。
  * - 配对：每个 pairIndex 两场（seatMode=0 新大师=南北；seatMode=1 新大师=东西），两场用同一牌流（同 seed 派生），
  *   按 pairIndex 聚类计算 95% CI（抵消发牌差异）。

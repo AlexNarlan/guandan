@@ -12,9 +12,9 @@
  *    - 败方两人各自拿出除逢人配外最大的单张；
  *    - 牌面大者进给【头游】，牌面小者进给【二游】；点数相同则头游的下家进给头游；
  *    - 头游、二游各自选出一张 ≤10 的牌作为还贡；
- *    - 进贡大牌者拥有优先选择权：在两张还贡牌中先挑选自己心仪的（默认选有效点数更大的），
- *      进贡小牌者拿剩下的那张；
+ *    - **标准规则：头游的还贡牌给大牌进贡者、二游的还贡牌给小牌进贡者（一一对应，进贡方不能挑牌）**；
  *    - 首圈出牌权归进贡大牌者（点数相同则归头游下家）。
+ *    （地方变体“大贡者优先挑选还牌”仅在显式传入 choices.priorityPick=true 时启用，用于对照实验。）
  */
 
 import { effectiveRankValue, isJokerRank, isWildCard, naturalValue } from './CardEvaluator';
@@ -37,7 +37,8 @@ export interface TributeChoiceStrategies {
   /** 收贡方（头游 / 二游）选择还贡牌；返回 null 表示没有牌可还 */
   readonly chooseReturnCard?: (hand: readonly Card[], level: Level) => Card | null;
   /**
-   * 双贡时进贡大牌者在两张还贡牌中优先挑选一张；
+   * （仅地方变体）双贡时进贡大牌者在两张还贡牌中优先挑选一张；
+   * 标准规则不使用本回调；仅当 `choices.priorityPick === true` 时生效。
    * hand 为进贡大牌者当前手牌（已扣除进贡牌，尚未收入还牌），供 AI 试算整手估值。
    */
   readonly choosePriorityCard?: (
@@ -103,7 +104,12 @@ export interface TributeContext {
 export interface TributeChoices {
   /** 需要还贡的座位 → 指定还出的牌 */
   readonly returnCards?: Partial<Record<Seat, Card>>;
-  /** 双贡时进贡大牌者优先挑选的还贡牌 */
+  /**
+   * 双贡变体开关（默认 false = 标准规则：头游还牌给大贡者、二游还牌给小贡者，不可挑）。
+   * 仅当为 true 时，才允许大贡者从两张还牌里挑一张（配合 priorityCard 或 strategy.choosePriorityCard）。
+   */
+  readonly priorityPick?: boolean;
+  /** （仅 priorityPick=true 变体）大贡者优先挑选的还贡牌 */
   readonly priorityCard?: Card | null;
 }
 
@@ -161,7 +167,7 @@ export function defaultChooseReturnCard(hand: readonly Card[], level: Level): Ca
   })[0];
 }
 
-/** 默认优先挑选策略：在两张还贡牌中选有效点数更大的一张 */
+/** 默认优先挑选策略（仅 priorityPick=true 地方变体用）：在两张还贡牌中选有效点数更大的一张 */
 export function defaultChoosePriorityCard(options: readonly Card[], level: Level): Card {
   const sorted = [...options].sort((a, b) => {
     const diff = effectiveRankValue(b.rank, level) - effectiveRankValue(a.rank, level);
@@ -297,7 +303,7 @@ export function beginTribute(input: SettleTributeInput): TributeContext {
 
 /**
  * 预览还贡牌（不修改任何状态）：按默认或注入策略为每个 returnSeats 选出还贡牌。
- * 界面在“双贡优先挑选”前用它先算出两位赢家的还牌。
+ * 供界面/测试预览两位赢家将还出的牌。
  */
 export function previewReturnCards(
   context: TributeContext,
@@ -313,9 +319,10 @@ export function previewReturnCards(
 }
 
 /**
- * 进贡第二阶段：按 choices / 策略完成还贡与（双贡时的）优先挑选，返回最终结算结果。
+ * 进贡第二阶段：按 choices / 策略完成还贡与结算，返回最终结算结果。
  * - choices.returnCards 中显式指定的牌必须是合法的可还贡牌（returnableCards）；
- * - choices.priorityCard 必须是两位赢家还出的牌之一；
+ * - 双贡默认按标准规则：头游还牌 → 大贡者、二游还牌 → 小贡者（不可挑牌）；
+ * - 仅当 choices.priorityPick === true 时才启用地方变体（priorityCard 或 strategy.choosePriorityCard 从两张还牌中挑一张）；
  * - 未指定的部分回退到 strategy 或默认策略。
  */
 export function completeTribute(
@@ -425,21 +432,34 @@ export function completeTribute(
   takeCard(first, returnByFirst);
   takeCard(second, returnBySecond);
 
-  // 进贡大牌者拥有优先选择权：在两张还贡牌中挑选心仪的一张，进贡小牌者拿剩下的
-  const priorityPool = [returnByFirst, returnBySecond];
+  // 标准规则：头游还牌给大贡者、二游还牌给小贡者（一一对应，进贡方不能挑）。
+  // 仅当显式 choices.priorityPick === true 时启用地方变体（大贡者从两张还牌中挑一张）。
   let preferred: Card;
-  if (choices.priorityCard) {
-    const matched = priorityPool.find((item) => item.id === choices.priorityCard?.id);
-    if (!matched) throw new Error('进贡异常：优先挑选的牌不在还贡牌之中');
-    preferred = matched;
-  } else {
-    preferred = choosePriorityCard(priorityPool, level, hands[bigGiver]);
-    if (!priorityPool.some((item) => item.id === preferred.id)) {
-      throw new Error('进贡异常：优先挑选的牌不在还贡牌之中');
+  let leftover: Card;
+  const priorityVariant = choices.priorityPick === true;
+  if (priorityVariant) {
+    const priorityPool = [returnByFirst, returnBySecond];
+    if (choices.priorityCard) {
+      const matched = priorityPool.find((item) => item.id === choices.priorityCard?.id);
+      if (!matched) throw new Error('进贡异常：优先挑选的牌不在还贡牌之中');
+      preferred = matched;
+    } else {
+      preferred = choosePriorityCard(priorityPool, level, hands[bigGiver]);
+      if (!priorityPool.some((item) => item.id === preferred.id)) {
+        throw new Error('进贡异常：优先挑选的牌不在还贡牌之中');
+      }
     }
+    leftover = preferred.id === returnByFirst.id ? returnBySecond : returnByFirst;
+  } else {
+    if (choices.priorityCard) {
+      throw new Error(
+        '进贡异常：标准规则下双贡不允许优先挑选还牌（如需地方变体请显式设置 priorityPick: true）',
+      );
+    }
+    preferred = returnByFirst; // 头游的还牌 → 大贡者
+    leftover = returnBySecond; // 二游的还牌 → 小贡者
   }
   const preferredFrom = preferred.id === returnByFirst.id ? first : second;
-  const leftover = preferred.id === returnByFirst.id ? returnBySecond : returnByFirst;
   const leftoverFrom = leftover.id === returnByFirst.id ? first : second;
 
   giveCard(bigGiver, preferred);
@@ -452,6 +472,11 @@ export function completeTribute(
     { kind: 'return', from: leftoverFrom, to: smallGiver, card: leftover },
   ];
 
+  const firstReturnTo = preferred.id === returnByFirst.id ? bigGiver : smallGiver;
+  const secondReturnTo = preferred.id === returnBySecond.id ? bigGiver : smallGiver;
+  const priorityNote = priorityVariant
+    ? `${seatLabel(bigGiver)} 行使优先选择权拿到 ${formatCard(preferred)}；`
+    : '';
   return {
     mode,
     resisted: false,
@@ -469,9 +494,9 @@ export function completeTribute(
     summary:
       `双贡：${seatLabel(bigGiver)} 向 ${seatLabel(first)} 进贡 ${formatCard(bigTribute.card)}，` +
       `${seatLabel(smallGiver)} 向 ${seatLabel(second)} 进贡 ${formatCard(smallTribute.card)}；` +
-      `${seatLabel(first)} 还贡 ${formatCard(returnByFirst)}，${seatLabel(second)} 还贡 ${formatCard(returnBySecond)}；` +
-      `${seatLabel(bigGiver)} 行使优先选择权拿到 ${formatCard(preferred)}；` +
-      `进贡大牌者 ${seatLabel(bigGiver)} 获得首圈出牌权`,
+      `${seatLabel(first)} 还贡 ${formatCard(returnByFirst)}（给${seatLabel(firstReturnTo)}），` +
+      `${seatLabel(second)} 还贡 ${formatCard(returnBySecond)}（给${seatLabel(secondReturnTo)}）；` +
+      `${priorityNote}进贡大牌者 ${seatLabel(bigGiver)} 获得首圈出牌权`,
   };
 }
 

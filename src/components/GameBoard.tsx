@@ -70,7 +70,7 @@ export interface GameBoardProps {
   showcase: TributeShowcaseData | null;
   onSkipShowcase: () => void;
   /**
-   * 还贡选牌 / 双贡优先挑牌的紧凑悬浮面板：渲染在桌面中央区域，
+   * 还贡选牌的紧凑悬浮面板：渲染在桌面中央区域，
    * 不遮挡底部 PlayerHand 手牌区与【智能理牌 / 策略切换 / 锁定】工具栏。
    */
   tributePanel?: ReactNode;

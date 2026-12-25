@@ -5,7 +5,9 @@ import { SEATS, dealCards, formatCard, mulberry32, nextSeat, teamOf } from '../D
 import { determineFirstLead, selectTributeCard } from '../GameRound';
 import type { RoundResult } from '../GameRound';
 import {
+  beginTribute,
   canResistTribute,
+  completeTribute,
   defaultChoosePriorityCard,
   defaultChooseReturnCard,
   isReturnableCard,
@@ -268,7 +270,7 @@ describe('单贡流程', () => {
 describe('双贡流程（正统规矩）', () => {
   const level: Level = '5';
 
-  it('大牌进头游、小牌进二游；大牌进贡者优先挑选还贡牌并先出', () => {
+  it('标准规则：大牌进头游、小牌进二游；头游还牌→大贡者、二游还牌→小贡者，大贡者先出', () => {
     const previous = doublePrevious(); // 头游北、二游南，败方东、西
     const east = cards('BJ', 'S3'); // 进贡 大王（17）
     const west = cards('LJ', 'S4'); // 进贡 小王（16）
@@ -292,15 +294,15 @@ describe('双贡流程（正统规矩）', () => {
     expect(settlement.exchanges[1]).toMatchObject({ kind: 'tribute', from: 'west', to: 'south' });
     expect(formatCard(settlement.exchanges[1].card)).toBe('小王');
 
-    // 头游还 ♠3、二游还 ♠4；大牌进贡者东优先挑选（默认选点数更大的 ♠4）
-    expect(formatCard(settlement.exchanges[2].card)).toBe('♠4');
-    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'south', to: 'east' });
-    expect(formatCard(settlement.exchanges[3].card)).toBe('♠3');
-    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'north', to: 'west' });
+    // 标准规则：头游北还 ♠3 → 大贡者东；二游南还 ♠4 → 小贡者西（不可挑牌）
+    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'north', to: 'east' });
+    expect(formatCard(settlement.exchanges[2].card)).toBe('♠3');
+    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'south', to: 'west' });
+    expect(formatCard(settlement.exchanges[3].card)).toBe('♠4');
 
-    // 手牌张数守恒且内容正确
-    expect(labels(settlement.hands.east).sort()).toEqual(['♠3', '♠4'].sort());
-    expect(labels(settlement.hands.west).sort()).toEqual(['♠3', '♠4'].sort());
+    // 手牌张数守恒且内容正确：东收北的 ♠3（与自留 ♠3 同点），西收南的 ♠4
+    expect(labels(settlement.hands.east).sort()).toEqual(['♠3', '♠3'].sort());
+    expect(labels(settlement.hands.west).sort()).toEqual(['♠4', '♠4'].sort());
     expect(labels(settlement.hands.north).sort()).toEqual(['♠A', '♠7', '大王'].sort());
     expect(labels(settlement.hands.south).sort()).toEqual(['♠K', '♠9', '小王'].sort());
 
@@ -313,7 +315,8 @@ describe('双贡流程（正统规矩）', () => {
       ],
     });
     expect(settlement.summary).toContain('双贡');
-    expect(settlement.summary).toContain('优先选择权');
+    expect(settlement.summary).not.toContain('优先选择权');
+    expect(settlement.summary).toContain('进贡大牌者');
   });
 
   it('两张进贡牌点数相同：头游下家进给头游，且头游下家先出', () => {
@@ -332,13 +335,13 @@ describe('双贡流程（正统规矩）', () => {
     expect(settlement.firstLead).toBe('east'); // 头游（北）的下家
     expect(settlement.exchanges[0]).toMatchObject({ kind: 'tribute', from: 'east', to: 'north' });
     expect(settlement.exchanges[1]).toMatchObject({ kind: 'tribute', from: 'west', to: 'south' });
-    // 还贡：北还 ♠6、南还 ♠7；东优先挑选 ♠7，西拿 ♠6
-    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'south', to: 'east' });
-    expect(formatCard(settlement.exchanges[2].card)).toBe('♠7');
-    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'north', to: 'west' });
-    expect(formatCard(settlement.exchanges[3].card)).toBe('♠6');
-    expect(labels(settlement.hands.east).sort()).toEqual(['♠3', '♠7'].sort());
-    expect(labels(settlement.hands.west).sort()).toEqual(['♠4', '♠6'].sort());
+    // 标准规则：北（头游）还 ♠6 → 东（大贡者），南（二游）还 ♠7 → 西（小贡者）
+    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'north', to: 'east' });
+    expect(formatCard(settlement.exchanges[2].card)).toBe('♠6');
+    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'south', to: 'west' });
+    expect(formatCard(settlement.exchanges[3].card)).toBe('♠7');
+    expect(labels(settlement.hands.east).sort()).toEqual(['♠3', '♠6'].sort());
+    expect(labels(settlement.hands.west).sort()).toEqual(['♠4', '♠7'].sort());
 
     // 与 determineFirstLead 的平点规则一致
     expect(
@@ -368,16 +371,46 @@ describe('双贡流程（正统规矩）', () => {
     expect(settlement.firstLead).toBe('south');
     expect(settlement.exchanges[0]).toMatchObject({ kind: 'tribute', from: 'south', to: 'east' });
     expect(settlement.exchanges[1]).toMatchObject({ kind: 'tribute', from: 'north', to: 'west' });
-    // 东还 ♠8、西还 ♠9；南优先选 ♠9，北拿 ♠8
-    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'west', to: 'south' });
-    expect(formatCard(settlement.exchanges[2].card)).toBe('♠9');
-    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'east', to: 'north' });
-    expect(formatCard(settlement.exchanges[3].card)).toBe('♠8');
+    // 标准规则：东（头游）还 ♠8 → 南（大贡者），西（二游）还 ♠9 → 北（小贡者）
+    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'east', to: 'south' });
+    expect(formatCard(settlement.exchanges[2].card)).toBe('♠8');
+    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'west', to: 'north' });
+    expect(formatCard(settlement.exchanges[3].card)).toBe('♠9');
   });
 
-  it('可注入优先挑选策略：大牌进贡者也可选择较小的还贡牌', () => {
+  it('标准规则下忽略 choosePriorityCard（进贡方不能挑牌），并拒绝未开开关的 priorityCard', () => {
     const previous = doublePrevious();
-    const settlement = settleTribute({
+    const hands = {
+      north: cards('SA', 'S7', 'S3'),
+      east: cards('BJ', 'S3'),
+      south: cards('SK', 'S9', 'S4'),
+      west: cards('LJ', 'S4'),
+    };
+    const context = beginTribute({ previousResult: previous, hands, level });
+    const settlement = completeTribute(context, {}, {
+      // 即便注入“选较小牌”的挑牌策略，标准规则也不会调用它
+      choosePriorityCard: (options, lv) =>
+        [...options].sort(
+          (a, b) => effectiveRankValue(a.rank, lv) - effectiveRankValue(b.rank, lv),
+        )[0],
+    });
+    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'north', to: 'east' });
+    expect(formatCard(settlement.exchanges[2].card)).toBe('♠3');
+    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'south', to: 'west' });
+    expect(formatCard(settlement.exchanges[3].card)).toBe('♠4');
+    expect(settlement.summary).not.toContain('优先选择权');
+
+    // 显式传 priorityCard 但未开 priorityPick 开关 → 视为误用，直接报错
+    expect(() =>
+      completeTribute(context, {
+        priorityCard: context.hands.north.find((card) => card.rank === '3') ?? null,
+      }),
+    ).toThrow(/标准规则下双贡不允许优先挑选/);
+  });
+
+  it('地方变体（priorityPick=true）：可注入优先挑选策略，大贡者也可选择较小的还贡牌', () => {
+    const previous = doublePrevious();
+    const context = beginTribute({
       previousResult: previous,
       hands: {
         north: cards('SA', 'S7', 'S3'),
@@ -386,24 +419,24 @@ describe('双贡流程（正统规矩）', () => {
         west: cards('LJ', 'S4'),
       },
       level,
-      strategy: {
-        choosePriorityCard: (options, lv) =>
-          [...options].sort(
-            (a, b) => effectiveRankValue(a.rank, lv) - effectiveRankValue(b.rank, lv),
-          )[0],
-      },
+    });
+    const settlement = completeTribute(context, { priorityPick: true }, {
+      choosePriorityCard: (options, lv) =>
+        [...options].sort(
+          (a, b) => effectiveRankValue(a.rank, lv) - effectiveRankValue(b.rank, lv),
+        )[0],
     });
     // 东选择较小的 ♠3（来自北），西拿 ♠4（来自南）
     expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'north', to: 'east' });
     expect(formatCard(settlement.exchanges[2].card)).toBe('♠3');
     expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'south', to: 'west' });
     expect(formatCard(settlement.exchanges[3].card)).toBe('♠4');
+    expect(settlement.summary).toContain('优先选择权');
   });
 
-  it('优先挑选策略可读取进贡大牌者当前手牌（供试算整手估值）', () => {
+  it('地方变体（priorityPick=true）：优先挑选策略可读取进贡大牌者当前手牌（供试算整手估值）', () => {
     const previous = doublePrevious();
-    let seenHand: readonly Card[] | undefined;
-    const settlement = settleTribute({
+    const context = beginTribute({
       previousResult: previous,
       hands: {
         north: cards('SA', 'S7', 'S3'),
@@ -412,12 +445,13 @@ describe('双贡流程（正统规矩）', () => {
         west: cards('LJ', 'S4'),
       },
       level,
-      strategy: {
-        choosePriorityCard: (options, _lv, hand) => {
-          // 复制一份快照：结算结束会给进贡大牌者补上还贡牌
-          seenHand = hand ? [...hand] : undefined;
-          return options[0];
-        },
+    });
+    let seenHand: readonly Card[] | undefined;
+    const settlement = completeTribute(context, { priorityPick: true }, {
+      choosePriorityCard: (options, _lv, hand) => {
+        // 复制一份快照：结算结束会给进贡大牌者补上还贡牌
+        seenHand = hand ? [...hand] : undefined;
+        return options[0];
       },
     });
     // 东进贡大王后手牌只剩 ♠3（还贡牌尚未收入），试算时传入的正是这份手牌

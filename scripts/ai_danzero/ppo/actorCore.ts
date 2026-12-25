@@ -31,7 +31,6 @@ import { GameRound, determineFirstLead } from '../../../src/core/GameRound';
 import type { RoundResult, TeamLevels } from '../../../src/core/GameRound';
 import { beginTribute, completeTribute } from '../../../src/core/TributeManager';
 import type { TributeChoiceStrategies } from '../../../src/core/TributeManager';
-import { chooseSmartPriorityCard } from '../../../src/core/ai/HandDecomposer';
 import { DanZeroModel } from '../../../src/core/ai_danzero/DanZeroModel';
 import { encodeAction, encodeState, cardSlotOf } from '../../../src/core/ai_danzero/DanZeroEncoder';
 import { applyTeamSafetyRules } from '../../../src/core/ai_danzero/DanZeroSearchEngine';
@@ -101,7 +100,7 @@ export interface EpisodeResult {
   readonly upgrade: 1 | 2 | 3;
 }
 
-/** 与 matchCore/App 一致的进贡还贡策略（hard 启发式还贡 + 智能优先挑牌） */
+/** 与 matchCore/App 一致的进贡还贡策略（标准规则：hard 启发式还贡；双贡还牌一一对应，无优先挑牌） */
 export function defaultTributeStrategy(): TributeChoiceStrategies {
   const tuned = loadAIConfig(
     readFileSync(resolve(process.cwd(), 'src/core/ai_v2/tunedParams.json'), 'utf8'),
@@ -114,7 +113,6 @@ export function defaultTributeStrategy(): TributeChoiceStrategies {
       if (options.length === 0) return null;
       return heuristic.chooseReturn(observeTributeChoice(hand, level, 'north'), options);
     },
-    choosePriorityCard: (options, level, hand) => chooseSmartPriorityCard(options, level, hand),
   };
 }
 

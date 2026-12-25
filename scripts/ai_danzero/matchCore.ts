@@ -3,7 +3,7 @@
  * Phase 7+ 整场（打过 A）对战核心：headless 整场循环（发牌 → 进贡/还贡 → 打一局 → 升级/过 A → 下一局）。
  *
  * - 规则全部复用引擎：`GameRound`（双队独立级数、passedA、teamLevelsAfter、nextLevel）、
- *   `TributeManager`（beginTribute / completeTribute，还贡用 ai_v2 启发式、双贡优先挑牌用 chooseSmartPriorityCard，与 App 一致）、
+ *   `TributeManager`（beginTribute / completeTribute，标准双贡规则：还贡用 ai_v2 启发式，头游还牌→大贡者/二游还牌→小贡者，与 App 一致）、
  *   `playRound`（ai_v2 harness）。
  * - 整场结束：某队在其自己的 A 局「搭档非末游」获胜（`RoundResult.passedA`）→ 该队赢下整场。
  * - 配对：每个 pairIndex 跑两场（seatMode=0：新大师=南北；seatMode=1：新大师=东西），
@@ -27,7 +27,6 @@ import { HeuristicAgent } from '../../src/core/ai_v2/decision';
 import { playRound } from '../../src/core/ai_v2/harness';
 import type { Agent, Card, Combo, Seat } from '../../src/core/ai_v2/types';
 import { engineSeatOf } from '../../src/core/ai_v2/seats';
-import { chooseSmartPriorityCard } from '../../src/core/ai/HandDecomposer';
 import { dealCards, mulberry32, teamOf } from '../../src/core/Deck';
 import type { Seat as EngineSeat } from '../../src/core/Deck';
 import { determineFirstLead } from '../../src/core/GameRound';
@@ -126,7 +125,7 @@ export function sharedMatchEquityTable(): MatchEquityTable {
   return sharedTable;
 }
 
-/** 与 App 一致的 AI 进还贡策略（还贡=ai_v2 启发式；双贡优先挑牌=chooseSmartPriorityCard） */
+/** 与 App 一致的 AI 进还贡策略（标准规则：还贡=ai_v2 启发式；双贡还牌一一对应，无优先挑牌） */
 function tributeStrategy(assets: DuelAssets): TributeChoiceStrategies {
   const heuristic = new HeuristicAgent({ config: assets.duelConfig, name: 'match-tribute-ai' });
   return {
@@ -135,7 +134,6 @@ function tributeStrategy(assets: DuelAssets): TributeChoiceStrategies {
       if (options.length === 0) return null;
       return heuristic.chooseReturn(observeTributeChoice(hand, level, 'north'), options);
     },
-    choosePriorityCard: (options, level, hand) => chooseSmartPriorityCard(options, level, hand),
   };
 }
 

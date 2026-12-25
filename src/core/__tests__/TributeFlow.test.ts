@@ -157,17 +157,19 @@ describe('分步进贡：beginTribute / completeTribute', () => {
     expect(formatCard(preview.east!)).toBe('♦4');
     expect(formatCard(preview.west!)).toBe('♠7');
 
-    // 人类（南）行使优先挑选权：选择 ♠7
-    const settlement = completeTribute(context, {
-      returnCards: preview,
-      priorityCard: preview.west!,
-    });
-    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'west', to: 'south' });
-    expect(formatCard(settlement.exchanges[2].card)).toBe('♠7');
-    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'east', to: 'north' });
-    expect(formatCard(settlement.exchanges[3].card)).toBe('♦4');
-    expect(labels(settlement.hands.south)).toEqual(expect.arrayContaining(['♠3', '♠7']));
-    expect(labels(settlement.hands.north)).toEqual(expect.arrayContaining(['♠4', '♦4']));
+    // 标准规则：头游东的还牌 ♦4 → 大贡者南；二游西的还牌 ♠7 → 小贡者北（不可挑牌）
+    const settlement = completeTribute(context, { returnCards: preview });
+    expect(settlement.exchanges[2]).toMatchObject({ kind: 'return', from: 'east', to: 'south' });
+    expect(formatCard(settlement.exchanges[2].card)).toBe('♦4');
+    expect(settlement.exchanges[3]).toMatchObject({ kind: 'return', from: 'west', to: 'north' });
+    expect(formatCard(settlement.exchanges[3].card)).toBe('♠7');
+    expect(labels(settlement.hands.south)).toEqual(expect.arrayContaining(['♠3', '♦4']));
+    expect(labels(settlement.hands.north)).toEqual(expect.arrayContaining(['♠4', '♠7']));
+
+    // 标准规则不接受未开 priorityPick 开关的 priorityCard
+    expect(() =>
+      completeTribute(context, { returnCards: preview, priorityCard: preview.west! }),
+    ).toThrow(/标准规则下双贡不允许优先挑选/);
   });
 });
 
@@ -222,7 +224,7 @@ describe('TributeFlow：人类交互状态机', () => {
     expect(done.settlement?.firstLead).toBe('west');
   });
 
-  it('人类是双贡进贡大牌者：进入 priority 阶段，优先挑选一张还牌', () => {
+  it('人类是双贡进贡大牌者：标准规则直接进入 summary（不挑牌，头游还牌归大贡者）', () => {
     const previous = makePrevious({ first: 'east', second: 'west', lastPlace: ['north', 'south'] });
     const flow = createTributeFlow({
       previousResult: previous,
@@ -236,24 +238,22 @@ describe('TributeFlow：人类交互状态机', () => {
       roundNumber: 2,
       humanSeat: 'south',
     });
-    expect(flow.stage).toBe('priority');
-    expect(flow.optionSources).toEqual(['east', 'west']);
-    expect(labels(flow.options)).toEqual(['♦4', '♠7']);
+    // 标准规则：人类作为大贡者没有可决策项 → 直接结算
+    expect(flow.stage).toBe('summary');
+    expect(flow.options).toEqual([]);
+    expect(flow.settlement).not.toBeNull();
 
-    const pick = flow.options[1];
-    const done = confirmTributeFlow(selectTributeFlowCard(flow, pick.id));
-    expect(done.stage).toBe('summary');
-    const exchanges = done.settlement!.exchanges;
+    const exchanges = flow.settlement!.exchanges;
     expect(exchanges).toHaveLength(4);
-    // 南拿到自己挑的 ♠7；另一张 ♦4 自动归北（进贡小牌者）
-    expect(exchanges[2]).toMatchObject({ kind: 'return', from: 'west', to: 'south' });
-    expect(formatCard(exchanges[2].card)).toBe('♠7');
-    expect(exchanges[3]).toMatchObject({ kind: 'return', from: 'east', to: 'north' });
-    expect(formatCard(exchanges[3].card)).toBe('♦4');
-    expect(done.settlement!.firstLead).toBe('south');
+    // 东（头游）还 ♦4 → 南（大贡者）；西（二游）还 ♠7 → 北（小贡者）
+    expect(exchanges[2]).toMatchObject({ kind: 'return', from: 'east', to: 'south' });
+    expect(formatCard(exchanges[2].card)).toBe('♦4');
+    expect(exchanges[3]).toMatchObject({ kind: 'return', from: 'west', to: 'north' });
+    expect(formatCard(exchanges[3].card)).toBe('♠7');
+    expect(flow.settlement!.firstLead).toBe('south');
   });
 
-  it('人类还贡确认时沿用创建流程注入的 AI 策略（另一位赢家还贡 + 大牌进贡者挑牌）', () => {
+  it('人类还贡确认时沿用创建流程注入的 AI 策略（另一位赢家还贡 + 标准映射，忽略 choosePriorityCard）', () => {
     const previous = makePrevious({
       first: 'south',
       second: 'north',
@@ -273,9 +273,9 @@ describe('TributeFlow：人类交互状态机', () => {
       strategy: {
         // AI 二游（北）固定还 ♠7（默认策略会还最小的 ♠3）
         chooseReturnCard: (hand) => hand.find((card) => card.rank === '7') ?? null,
-        // AI 进贡大牌者（东）固定挑 ♠4（默认策略会挑点数更大的 ♠7）
+        // 标准规则下该回调不会被调用（若误用会挑走 ♠7，这里用它反证标准映射生效）
         choosePriorityCard: (options) =>
-          options.find((card) => card.rank === '4') ?? options[0],
+          options.find((card) => card.rank === '7') ?? options[0],
       },
     });
     expect(flow.stage).toBe('return');
@@ -291,9 +291,13 @@ describe('TributeFlow：人类交互状态机', () => {
     expect(exchanges.find((item) => item.kind === 'return' && item.from === 'north')?.card.rank).toBe(
       '7',
     );
-    // 东（AI 大牌进贡者）按注入策略挑走 ♠4
+    // 南是头游：南的还牌 ♠4 按标准映射归大贡者东（而非被 AI 挑牌策略改动）
     expect(exchanges.find((item) => item.kind === 'return' && item.to === 'east')?.card.rank).toBe(
       '4',
+    );
+    // 北是二游：北的还牌 ♠7 归小贡者西
+    expect(exchanges.find((item) => item.kind === 'return' && item.to === 'west')?.card.rank).toBe(
+      '7',
     );
   });
 

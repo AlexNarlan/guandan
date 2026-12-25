@@ -23,7 +23,7 @@ import {
   selectTributeFlowCard,
 } from './core/TributeFlow';
 import type { TributeFlowState } from './core/TributeFlow';
-import { chooseSmartPriorityCard, decomposeHandVariants } from './core/ai/HandDecomposer';
+import { decomposeHandVariants } from './core/ai/HandDecomposer';
 import type { DecomposedGroup, HandDecomposition } from './core/ai/HandDecomposer';
 import {
   legalActions,
@@ -196,10 +196,10 @@ function createAiRoster(
 }
 
 /**
- * 进还贡阶段 AI 策略：
+ * 进还贡阶段 AI 策略（标准规则）：
  * - 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置；大师 DanZero 档沿用困难档配置，
  *   经 adapter 构造的只读 Observation 决策）；
- * - 双贡优先挑牌保持原有智能挑牌策略（chooseSmartPriorityCard）不变。
+ * - 标准双贡规则下还牌一一对应（头游→大贡者、二游→小贡者），不再有“大贡者优先挑牌”。
  */
 function createTributeStrategy(tier: AiTier): TributeChoiceStrategies {
   return {
@@ -213,7 +213,6 @@ function createTributeStrategy(tier: AiTier): TributeChoiceStrategies {
       });
       return agent.chooseReturn(observation, options);
     },
-    choosePriorityCard: chooseSmartPriorityCard,
   };
 }
 
@@ -663,10 +662,10 @@ export default function App() {
     round !== null && !round.isFinished && round.currentTurn === HUMAN_SEAT && ceremony === null;
 
   /**
-   * 人类还贡选牌 / 双贡优先挑牌阶段：新一局手牌已发好但进还贡尚未结算。
+   * 人类还贡选牌阶段：新一局手牌已发好但进还贡尚未结算。
    * 此时底部手牌区直接展示新牌局手牌，并联动【智能理牌 / 策略切换 / 锁定】工具条。
    */
-  const tributePending = flow !== null && (flow.stage === 'return' || flow.stage === 'priority');
+  const tributePending = flow !== null && flow.stage === 'return';
   const displayLevel: Level = tributePending && flow ? flow.level : level;
   const hand: readonly Card[] =
     tributePending && flow
@@ -749,14 +748,9 @@ export default function App() {
     flow && flow.selectedId
       ? flow.options.find((card) => card.id === flow.selectedId) ?? null
       : null;
-  const tributeHintText =
-    flow && flow.stage === 'priority'
-      ? `双贡优先挑选：点击桌面中央的一张还牌 · 已选：${
-          tributeSelectedCard ? formatCard(tributeSelectedCard) : '未选择'
-        }`
-      : `还贡选牌：在下方高亮手牌中点选 ≤10 非逢人配牌 · 已选：${
-          tributeSelectedCard ? formatCard(tributeSelectedCard) : '未选择'
-        }`;
+  const tributeHintText = `还贡选牌：在下方高亮手牌中点选 ≤10 非逢人配牌 · 已选：${
+    tributeSelectedCard ? formatCard(tributeSelectedCard) : '未选择'
+  }`;
   const hintText = tributePending ? tributeHintText : hintNote ?? hintInfo.hint;
   const hintTone: 'info' | 'ok' | 'warn' = tributePending
     ? tributeSelectedCard
@@ -1035,7 +1029,7 @@ export default function App() {
       roundNumber,
       humanSeat: HUMAN_SEAT,
       // AI 还贡选牌接入 ai_v2 `chooseReturn`（三档难度配置，大师 DanZero 档沿用困难档配置，经 adapter 只读 Observation 决策）；
-      // 双贡优先挑牌保持原有智能挑牌策略不变；人类手动还贡与桌面交接仪式展示流程不变。
+      // 标准双贡规则：头游还牌→大贡者、二游还牌→小贡者（无优先挑牌）；人类手动还贡与桌面交接仪式展示流程不变。
       strategy: createTributeStrategy(difficulty),
     });
     hintCursorRef.current = 0;
@@ -1055,14 +1049,9 @@ export default function App() {
     playSound('select');
   }
 
-  /** 进贡交互：点选还贡牌（下方手牌）/ 优先挑选牌（桌面中央） */
+  /** 进贡交互：点选还贡牌（下方手牌） */
   function handleTributeSelect(cardId: string) {
     if (!flow) return;
-    // 双贡优先挑选：再次点击已选中的还牌即确认收入囊中
-    if (flow.stage === 'priority' && flow.selectedId === cardId) {
-      handleTributeConfirm();
-      return;
-    }
     setFlow((prev) => (prev ? selectTributeFlowCard(prev, cardId) : prev));
     playSound('select');
   }
@@ -1074,7 +1063,7 @@ export default function App() {
     handleTributeSelect(cardId);
   }
 
-  /** 进贡弹窗：确认还贡 / 优先挑选 → 桌面展示进贡还贡牌面（停留 2.8 秒后进入首轮出牌） */
+  /** 进贡弹窗：确认还贡 → 桌面展示进贡还贡牌面（停留 2.8 秒后进入首轮出牌） */
   function handleTributeConfirm() {
     if (!flow) return;
     const next = confirmTributeFlow(flow);
@@ -1158,7 +1147,7 @@ export default function App() {
       ? '理牌 · 按大小'
       : `${activePlan?.label || '智能理牌'} ${safePlanIndex + 1}/${plans.length}`;
 
-  // ---- 还贡 / 双贡优先挑选阶段：牌桌与底部手牌区切换到新一局数据 ----
+  // ---- 还贡选牌阶段：牌桌与底部手牌区切换到新一局数据 ----
   const boardTeamLevels =
     tributePending && game.result ? game.result.teamLevelsAfter : game.teamLevels;
   const boardRoundNumber = tributePending && flow ? flow.roundNumber : game.roundNumber;
@@ -1181,11 +1170,7 @@ export default function App() {
       : handCounts;
   const boardBanner =
     tributePending && flow
-      ? `第 ${flow.roundNumber} 局 · ${
-          flow.stage === 'return'
-            ? '还贡选牌：在下方手牌中点选要还出的牌'
-            : '双贡优先挑选：在桌面中央点选想要的还牌'
-        }`
+      ? `第 ${flow.roundNumber} 局 · 还贡选牌：在下方手牌中点选要还出的牌`
       : game.banner;
   /** 人类还贡时，底部手牌区仅合规的 ≤10 非逢人配牌高亮可点，其余牌置灰防误触 */
   const eligibleIds =
@@ -1219,7 +1204,6 @@ export default function App() {
     tributePending && flow ? (
       <TributeDialog
         flow={flow}
-        onSelect={handleTributeSelect}
         onConfirm={handleTributeConfirm}
         onStartRound={handleTributeStart}
       />
@@ -1319,7 +1303,6 @@ export default function App() {
       {flow && flow.stage === 'summary' ? (
         <TributeDialog
           flow={flow}
-          onSelect={handleTributeSelect}
           onConfirm={handleTributeConfirm}
           onStartRound={handleTributeStart}
         />

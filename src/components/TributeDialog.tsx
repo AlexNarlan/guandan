@@ -2,26 +2,24 @@ import { formatCard, seatLabel } from '../core/Deck';
 import { describeExchanges, incomingTributeOf } from '../core/TributeFlow';
 import type { TributeFlowState } from '../core/TributeFlow';
 import { isReturnableCard } from '../core/TributeManager';
-import { CardComponent } from './CardComponent';
 
 export interface TributeDialogProps {
   flow: TributeFlowState;
-  onSelect: (cardId: string) => void;
   onConfirm: () => void;
   onStartRound: () => void;
 }
 
 /**
- * 进贡交互面板：
+ * 进贡交互面板（标准规则）：
  * - return   ：人类还贡——紧凑悬浮在桌面中央，直接对照底部【智能理牌】后的手牌
  *              （高亮可选牌 / 置灰不可选牌），在下方手牌中点选后点【确认还贡】；
- * - priority ：人类作为双贡进贡大牌者——中央展示两位赢家的还牌，点击挑选收入囊中；
  * - summary  ：展示进贡 / 还贡明细（含全 AI 流程），等待“开始本局”（全屏遮罩弹窗）。
  *
- * return / priority 阶段不再使用全屏遮罩，底部 PlayerHand 手牌区与
+ * 标准双贡还牌一一对应（头游→大贡者、二游→小贡者），不再有“大贡者优先挑牌”交互。
+ * return 阶段不使用全屏遮罩，底部 PlayerHand 手牌区与
  * 【智能理牌 / 策略切换 / 锁定】工具栏始终保持可见、可交互。
  */
-export function TributeDialog({ flow, onSelect, onConfirm, onStartRound }: TributeDialogProps) {
+export function TributeDialog({ flow, onConfirm, onStartRound }: TributeDialogProps) {
   const { stage, context, level } = flow;
   const selectedCard = flow.options.find((card) => card.id === flow.selectedId) ?? null;
 
@@ -52,56 +50,6 @@ export function TributeDialog({ flow, onSelect, onConfirm, onStartRound }: Tribu
             onClick={onConfirm}
           >
             确认还贡
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (stage === 'priority') {
-    return (
-      <div
-        className="tribute-center tribute-center--priority"
-        role="dialog"
-        aria-label="双贡优先挑选"
-      >
-        <div className="tribute-center__head">
-          <span className="tribute-center__title">双贡 · 优先挑选还牌</span>
-          <span className="tribute-center__selected">
-            已选：<strong>{selectedCard ? formatCard(selectedCard) : '未选择'}</strong>
-          </span>
-        </div>
-        <p className="tribute-center__desc">
-          你是进贡大牌者：对照下方【智能理牌】的手牌缺口，点击想要的还牌选中，再点一次或按【优先挑选】收入囊中；另一张归进贡小牌者。
-        </p>
-        <div className="tribute-center__options">
-          {flow.options.map((card, index) => {
-            const source = flow.optionSources[index];
-            return (
-              <div key={card.id} className="tribute-center__option">
-                <CardComponent
-                  card={card}
-                  level={level}
-                  size="md"
-                  selected={flow.selectedId === card.id}
-                  className="card--eligible"
-                  onClick={(clicked) => onSelect(clicked.id)}
-                />
-                <span className="tribute-option__source">
-                  {source ? `${seatLabel(source)} 的还牌` : '还牌'}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-        <div className="tribute-center__actions">
-          <button
-            type="button"
-            className="btn btn--primary btn--compact"
-            disabled={!selectedCard}
-            onClick={onConfirm}
-          >
-            优先挑选{selectedCard ? `（${formatCard(selectedCard)}）` : ''}
           </button>
         </div>
       </div>
