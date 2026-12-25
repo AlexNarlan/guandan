@@ -145,12 +145,13 @@ export interface LevelAdvance {
 
 /**
  * 级数推进：
- * - 只有本局本身就是打 A（level === 'A'）并获胜，才算真正过 A；
+ * - 只有本局本身就是打 A（level === 'A'）并**搭档非末游**（升级数 ≥ 2：一三名/双下）才算真正过 A；
+ *   打 A 时一四名（+1，搭档末游）**不能过 A**，停留在 A；
  * - 在 K 或更低级数升级抵达 / 跨过 A，均停在 'A' 且 marked passedA = false，
- *   必须实打一局打 A 并获胜才能过 A。
+ *   必须实打一局打 A 并达成「搭档非末游」才能过 A。
  */
 export function advanceLevel(level: Level, upgrade: number): LevelAdvance {
-  if (level === 'A') return { level: 'A', passedA: true };
+  if (level === 'A') return { level: 'A', passedA: upgrade >= 2 };
   const currentIndex = NORMAL_RANKS.indexOf(level);
   const targetIndex = currentIndex + upgrade;
   if (targetIndex >= NORMAL_RANKS.length) return { level: 'A', passedA: false };
@@ -211,8 +212,14 @@ export function advanceTeamLevels(
     winningTeam === 'northSouth'
       ? { ...teamLevels, northSouth: advanced.level }
       : { ...teamLevels, eastWest: advanced.level };
-  // 过 A 以「本局实际所打级数」为准：只有本局就是打 A 且获胜才算过 A
-  const passedA = playedLevel !== undefined ? playedLevel === 'A' : advanced.passedA;
+  // 过 A 三个条件缺一不可（修正双队独立级数下的判定）：
+  //   1) 本局实际所打级数就是 A（打的是 A 局）；
+  //   2) 胜方**自己**的级数就是 A（打对手的 A 局获胜不算自己过 A —— 原先只看 playedLevel 会误判）；
+  //   3) 搭档非末游（升级数 ≥ 2；打 A 时一四名 +1 不能过 A）。
+  const passedA =
+    playedLevel !== undefined
+      ? playedLevel === 'A' && before === 'A' && upgrade >= 2
+      : advanced.passedA;
   return { teamLevels: next, activeLevel: advanced.level, passedA };
 }
 

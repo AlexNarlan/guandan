@@ -493,13 +493,16 @@ describe('逢人配在牌局中的出牌解释', () => {
 });
 
 describe('级数推进与贡牌', () => {
-  it('advanceLevel：按升级数推进，超过 A 记为过 A', () => {
+  it('advanceLevel：按升级数推进；打 A 需搭档非末游（升级数 ≥ 2）才算过 A', () => {
     expect(advanceLevel('2', 1)).toEqual({ level: '3', passedA: false });
     expect(advanceLevel('2', 3)).toEqual({ level: '5', passedA: false });
     expect(advanceLevel('10', 2)).toEqual({ level: 'Q', passedA: false });
     expect(advanceLevel('K', 1)).toEqual({ level: 'A', passedA: false });
-    expect(advanceLevel('A', 1)).toEqual({ level: 'A', passedA: true });
-    // 在 Q 或 K 升级抵达 / 跨过 A 都停在 A 且未过 A，必须实打一局打 A 并获胜才算过 A
+    // 打 A：一四名（+1，搭档末游）不能过 A → 留在 A；一三名/双下（+2/+3）才过 A
+    expect(advanceLevel('A', 1)).toEqual({ level: 'A', passedA: false });
+    expect(advanceLevel('A', 2)).toEqual({ level: 'A', passedA: true });
+    expect(advanceLevel('A', 3)).toEqual({ level: 'A', passedA: true });
+    // 在 Q 或 K 升级抵达 / 跨过 A 都停在 A 且未过 A，必须实打一局打 A 并达成「搭档非末游」才算过 A
     expect(advanceLevel('Q', 3)).toEqual({ level: 'A', passedA: false });
     expect(advanceLevel('K', 3)).toEqual({ level: 'A', passedA: false });
   });
@@ -596,10 +599,28 @@ describe('双队独立级数制：南北与东西各自维护当前级数', () =
     expect(nsWin.passedA).toBe(false);
 
     // 单贡模式（一四名）只升 1 级，同样只影响胜方
+    // 打 A 时 +1（搭档末游）不能过 A → passedA=false，仍留在 A
     const oneUp = advanceTeamLevels({ northSouth: '5', eastWest: 'A' }, 'eastWest', 1);
     expect(oneUp.teamLevels).toEqual({ northSouth: '5', eastWest: 'A' });
     expect(oneUp.activeLevel).toBe('A');
-    expect(oneUp.passedA).toBe(true);
+    expect(oneUp.passedA).toBe(false);
+
+    // 打 A 时 +2/+3（搭档非末游）才过 A
+    const twoUp = advanceTeamLevels({ northSouth: '5', eastWest: 'A' }, 'eastWest', 2, 'A');
+    expect(twoUp.passedA).toBe(true);
+    const threeUp = advanceTeamLevels({ northSouth: '5', eastWest: 'A' }, 'eastWest', 3, 'A');
+    expect(threeUp.passedA).toBe(true);
+
+    // 跨队 A 局：本局打的是南北的 A（activeLevel=A，南北级数为 A，东西级数为 5），东西获胜
+    // → 东西是打「对手的 A 局」，不算东西自己过 A（原实现只看 playedLevel 会误判为过 A）
+    const crossTeam = advanceTeamLevels({ northSouth: 'A', eastWest: '5' }, 'eastWest', 3, 'A');
+    expect(crossTeam.teamLevels).toEqual({ northSouth: 'A', eastWest: '8' });
+    expect(crossTeam.activeLevel).toBe('8');
+    expect(crossTeam.passedA).toBe(false);
+
+    // 反过来：南北自己的 A 局，南北 +1（搭档末游）不过 A、+2 过 A
+    expect(advanceTeamLevels({ northSouth: 'A', eastWest: '5' }, 'northSouth', 1, 'A').passedA).toBe(false);
+    expect(advanceTeamLevels({ northSouth: 'A', eastWest: '5' }, 'northSouth', 2, 'A').passedA).toBe(true);
   });
 });
 
