@@ -11,7 +11,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { evaluateAll } from '../../src/core/CardEvaluator';
-import { BOMB_TIER } from '../../src/core/types';
 import type { Card, Level, Suit } from '../../src/core/types';
 import { loadAIConfig } from '../../src/core/ai_v2/config';
 import type { AIConfig } from '../../src/core/ai_v2/config';
@@ -139,27 +138,13 @@ function cardKey(card: Card): string {
 
 function comboOf(cards: readonly Card[], level: Level, rlType: string): Combo {
   const kinds = KIND_BY_RL[rlType] ?? [];
-  const hands = evaluateAll(cards, level);
+  // rlcard 允许“888 + 两张逢人配”同时声明为三带二；按对端动作类型解析时保留非炸弹解释。
+  const hands = evaluateAll(cards, level, { keepNonBomb: true });
   const hand = hands.find((h) => kinds.includes(h.kind)) ?? hands[0];
-  if (hand) return comboFromHand(hand, level);
-  // 规则差异兜底：rlcard-guandan 支持 9/10 张炸弹（8 张自然牌 + 2 张逢人配），
-  // 我们引擎 MAX_BOMB_SIZE=8；历史/桌面出现时用“天王炸级不可压”占位，避免桥接崩溃
-  // （encoder 只看牌张槽位；实际出牌仍受 rlcard 合法动作列表约束）。
-  if (rlType === 'Bomb' || rlType === 'jokerBomb') {
-    return comboFromHand(
-      {
-        kind: 'jokerBomb',
-        cards: [...cards],
-        length: cards.length,
-        mainRank: 'bigJoker',
-        value: 17,
-        bombTier: BOMB_TIER.JOKER,
-        wildAssignments: [],
-      },
-      level,
-    );
+  if (!hand) {
+    throw new Error(`rlcardBridge: 无法识别动作 ${rlType} [${cards.map(cardKey).join(',')}]`);
   }
-  throw new Error(`rlcardBridge: 无法识别动作 ${rlType} [${cards.map(cardKey).join(',')}]`);
+  return comboFromHand(hand, level);
 }
 
 function allocateFromHand(hand: readonly Card[], cardStrs: readonly string[]): Card[] {
