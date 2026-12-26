@@ -63,6 +63,9 @@ export interface PlayerHandProps {
   onToggleCard: (cardId: string) => void;
   onPlay: () => void;
   onPass: () => void;
+  /** 取消当前选中的牌（按钮位于【出牌】左侧） */
+  onCancel: () => void;
+  canCancel: boolean;
   onSort: () => void;
   onHint: () => void;
 }
@@ -131,6 +134,8 @@ export function PlayerHand({
   onToggleCard,
   onPlay,
   onPass,
+  onCancel,
+  canCancel,
   onSort,
   onHint,
 }: PlayerHandProps) {
@@ -427,6 +432,15 @@ export function PlayerHand({
           <button type="button" className="btn btn--ghost" onClick={onPass} disabled={!canPass}>
             不出
           </button>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={onCancel}
+            disabled={!canCancel}
+            title="取消当前选中的牌"
+          >
+            取消
+          </button>
           <button type="button" className="btn btn--primary" onClick={onPlay} disabled={!canPlay}>
             出牌
           </button>
@@ -457,15 +471,17 @@ export function PlayerHand({
                 >
                   <div className="player-hand__group-cards">{group.cards.map(renderCard)}</div>
                   <div className="player-hand__group-tags">
-                    <button
-                      type="button"
-                      className="player-hand__group-label"
-                      onClick={() => onSelectGroup?.(group.cards)}
-                      disabled={!isMyTurn || !onSelectGroup}
-                      title={isMyTurn ? `点击全选整组（${group.label}）` : group.label}
-                    >
-                      {group.label}
-                    </button>
+                    {group.cards.length > 1 ? (
+                      <button
+                        type="button"
+                        className="player-hand__group-label"
+                        onClick={() => onSelectGroup?.(group.cards)}
+                        disabled={!isMyTurn || !onSelectGroup}
+                        title={isMyTurn ? `点击全选整组（${group.label}）` : group.label}
+                      >
+                        {group.label}
+                      </button>
+                    ) : null}
                     {onToggleLockGroup ? (
                       <button
                         type="button"

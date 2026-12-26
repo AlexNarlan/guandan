@@ -158,8 +158,9 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         // Phase 7 rollout 改判层（层 2）：用真实升级分重排 Top 根候选。
         // 历史扫描（2000 局 C7 vs B，WASM）：窗口 20/预算 700 +0.098 [0.078,0.117]；
         // 窗口 20/Top4/1000 +0.099 [0.079,0.118]（≈无收益）；窗口 30/预算 1200 +0.175 [0.144,0.206]（胜率 51.3%）；
-        // 2026-12-26 实验：balanced 窗口 40（四家总余牌 ≤40 即进入搜索/rollout；与 deep 档一致），其他参数不变。
-        rolloutTotalCards: 40,
+        // 2026-12-26 对照：窗口 30→40 对旧大师无收益（配对差 -0.25~-1.0pp，CI 跨 0）且耗时约 2×；
+        // 默认保持窗口 30 / fatal 6（fatal 5→6 虽未测出收益，但覆盖钢板/三连对 6 张一手出完，作为稳健下限保留）。
+        rolloutTotalCards: 30,
         rolloutWorlds: 16,
         rolloutCandidates: 3,
         rolloutMinWorlds: 16,

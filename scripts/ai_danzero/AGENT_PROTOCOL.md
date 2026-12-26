@@ -4,6 +4,7 @@
 
 - **协议实现**：`externalAgentCli.ts` → 打包为 `out/externalAgent.mjs`
   （`node out/externalAgent.mjs --agent hard|danzero|search|quick`；
+  search 默认 balanced 参数为 `rolloutTotalCards=30`、`endgameFatalThreshold=6`；
   实验期可用 `--rollout-total N`、`--fatal-threshold N` 运行时覆盖搜索参数，不改引擎默认值）
 - **通用 Python 客户端**：`gd_agent_client.py`（只依赖标准库，实现 `gd-agent-v1`）
 - **rlcard 适配器**：`rlcard_external.py`（把 rlcard-guandan 的玩家状态/动作映射到本协议）

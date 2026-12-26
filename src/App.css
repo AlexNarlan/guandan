@@ -398,16 +398,20 @@
 
 
 .seat__activity {
-  min-height: 24px;
+  /* 固定高度：出牌 / 不出 / 思考中切换时不让东/西座位上下浮动 */
+  height: 54px;
+  min-height: 54px;
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 .seat__activity-cards {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
 }
 
 .seat__activity-cards .card + .card {
@@ -415,25 +419,37 @@
 }
 
 .seat__activity-label {
+  min-width: 0;
   font-size: 12px;
   font-weight: 600;
   color: #ffe8b0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* 上一轮（已结束牌墩）该座位的出牌 / 不出：半透明 + 略缩小的紧凑行，位于当前轮上方 */
+/* 上一轮（已结束牌墩）该座位的出牌 / 不出：半透明 + 略缩小的紧凑行，位于当前轮上方；
+   始终占固定高度（无记录时占位隐藏），避免每墩切换时座位与中央舞台上下浮动 */
 .seat__previous {
   display: flex;
   align-items: center;
   gap: 3px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   max-width: 100%;
   min-width: 0;
+  height: 28px;
+  min-height: 28px;
+  overflow: hidden;
   opacity: 0.62;
   font-size: 10px;
   font-weight: 600;
   line-height: 1.25;
   color: #d7e8dd;
   pointer-events: none;
+}
+
+.seat__previous--empty {
+  visibility: hidden;
 }
 
 .seat__previous-tag {
@@ -652,10 +668,14 @@
 }
 
 .table-check__title {
+  max-width: 100%;
   font-size: 12px;
   font-weight: 700;
   color: #ffe8b0;
   letter-spacing: 0.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .table-check__cards {
@@ -669,9 +689,11 @@
   margin-left: -36px;
 }
 
-/* 当前轮出牌（进行中）：100% 不透明度正常高亮显示 */
+/* 当前轮出牌（进行中）：100% 不透明度正常高亮显示；
+   固定最小高度，避免“无牌可跟 / 有当前牌”切换时中央舞台上下跳动 */
 .table-check__current {
   width: 100%;
+  min-height: 128px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -679,9 +701,12 @@
   gap: 6px;
 }
 
-/* 上一轮出牌（已结束牌墩）：半透明紧凑行保留在当前轮上方，不再一墩结束就被清空 */
+/* 上一轮出牌（已结束牌墩）：半透明紧凑行保留在当前轮上方，不再一墩结束就被清空；
+   始终占用固定高度（无记录时占位隐藏），避免上轮出现/消失导致中央舞台和东西座位浮动 */
 .table-check__previous {
   width: 100%;
+  height: 56px;
+  min-height: 56px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -689,8 +714,13 @@
   padding-bottom: 4px;
   margin-bottom: 2px;
   border-bottom: 1px dashed rgba(255, 255, 255, 0.16);
+  overflow: hidden;
   opacity: 0.6;
   pointer-events: none;
+}
+
+.table-check__previous--empty {
+  visibility: hidden;
 }
 
 .table-check__previous-head {
@@ -698,8 +728,10 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .table-check__previous-tag {
@@ -733,11 +765,13 @@
 
 .table-check__previous-plays {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
   gap: 1px 8px;
   max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
   font-size: 10px;
   font-weight: 600;
   line-height: 1.35;
@@ -2231,7 +2265,8 @@
   }
 
   .seat__activity {
-    min-height: 16px;
+    height: 36px;
+    min-height: 36px;
     gap: 3px;
   }
 
@@ -2245,6 +2280,8 @@
 
   .seat__previous {
     gap: 2px;
+    height: 22px;
+    min-height: 22px;
     font-size: 8.5px;
     line-height: 1.2;
   }
@@ -2397,10 +2434,13 @@
   }
 
   .table-check__current {
+    min-height: 92px;
     gap: 3px;
   }
 
   .table-check__previous {
+    height: 40px;
+    min-height: 40px;
     gap: 1px;
     padding-bottom: 2px;
     margin-bottom: 1px;

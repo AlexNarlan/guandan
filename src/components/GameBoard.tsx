@@ -54,6 +54,9 @@ export interface GameBoardProps {
   onDifficultyChange: (difficulty: AiTier) => void;
   /** 难度档补充说明（例如大师档 DanZero 权重加载状态）；null 时不展示 */
   difficultyNote?: string | null;
+  /** 新大师 WorkerPool 并发核数（1/2/4；设置面板“并发数”与测速共用并持久化） */
+  searchCores?: 1 | 2 | 4;
+  onSearchCoresChange?: (cores: 1 | 2 | 4) => void;
   /** 测速与性能体检面板入口（可折叠收纳在设置菜单内的独立测速节点；不改变 AI 决策） */
   benchmark?: ReactNode;
   /** 可切换的推荐理牌方案数量（1 ~ 5） */
@@ -251,33 +254,39 @@ function SeatPanel({
           {finishedPosition !== null ? ` · ${POSITION_LABELS[finishedPosition]}` : ''}
         </span>
       </div>
-      {previousEntry ? (
-        <div className="seat__previous" aria-label={`${seatLabel(seat)} 上一轮出牌`}>
-          <span className="seat__previous-tag">上轮</span>
-          {previousEntry.play ? (
-            <>
-              <span className="seat__previous-cards">
-                {previousEntry.play.cards.map((card) => (
-                  <CardComponent
-                    key={card.id}
-                    card={card}
-                    level={level}
-                    size="sm"
-                    className="card--mini"
-                  />
-                ))}
+      <div
+        className={`seat__previous${previousEntry ? '' : ' seat__previous--empty'}`}
+        aria-label={previousEntry ? `${seatLabel(seat)} 上一轮出牌` : undefined}
+        aria-hidden={previousEntry ? undefined : true}
+      >
+        {previousEntry ? (
+          <>
+            <span className="seat__previous-tag">上轮</span>
+            {previousEntry.play ? (
+              <>
+                <span className="seat__previous-cards">
+                  {previousEntry.play.cards.map((card) => (
+                    <CardComponent
+                      key={card.id}
+                      card={card}
+                      level={level}
+                      size="sm"
+                      className="card--mini"
+                    />
+                  ))}
+                </span>
+                <span className="seat__previous-label">
+                  {describeHand(previousEntry.play.hand)}
+                </span>
+              </>
+            ) : (
+              <span className="seat__previous-pass">
+                {previousEntry.passed ? '不出' : '未出牌'}
               </span>
-              <span className="seat__previous-label">
-                {describeHand(previousEntry.play.hand)}
-              </span>
-            </>
-          ) : (
-            <span className="seat__previous-pass">
-              {previousEntry.passed ? '不出' : '未出牌'}
-            </span>
-          )}
-        </div>
-      ) : null}
+            )}
+          </>
+        ) : null}
+      </div>
       <div className="seat__activity">
         {activity.kind === 'play' ? (
           <>
@@ -332,6 +341,8 @@ export function GameBoard({
   difficulty,
   onDifficultyChange,
   difficultyNote,
+  searchCores,
+  onSearchCoresChange,
   benchmark,
   planCount,
   onPlanCountChange,
@@ -418,6 +429,26 @@ export function GameBoard({
             <p className="settings-note" role="status">
               {difficultyNote}
             </p>
+          ) : null}
+          {difficulty === 'danzeroSearch' && searchCores !== undefined && onSearchCoresChange ? (
+            <label className="settings-row">
+              <span className="settings-row__label">并发数</span>
+              <select
+                className="settings-select"
+                value={searchCores}
+                aria-label="新大师并发核心数"
+                title="新大师 WorkerPool 并发核数（1/2/4）；修改后自动重建 WorkerPool 并保存"
+                onChange={(event) =>
+                  onSearchCoresChange(Number(event.target.value) as 1 | 2 | 4)
+                }
+              >
+                {[1, 2, 4].map((count) => (
+                  <option key={count} value={count}>
+                    {count} 核
+                  </option>
+                ))}
+              </select>
+            </label>
           ) : null}
           <label className="settings-row">
             <span className="settings-row__label">理牌方案上限</span>
@@ -607,51 +638,60 @@ export function GameBoard({
             </div>
           ) : (
             <div className="table-check">
-              {previousWinningPlay && previousTrick ? (
-                <div
-                  className="table-check__previous"
-                  role="group"
-                  aria-label="上一轮（已结束牌墩）出牌记录"
-                >
-                  <div className="table-check__previous-head">
-                    <span className="table-check__previous-tag">
-                      上一轮：{seatLabel(previousWinningPlay.seat)}{' '}
-                      {describeHand(previousWinningPlay.hand)}
-                    </span>
-                    {previousTrick.jiefeng ? (
-                      <span className="table-check__previous-jiefeng">接风</span>
-                    ) : null}
-                    <span className="table-check__previous-cards">
-                      {previousWinningPlay.cards.map((card) => (
-                        <CardComponent
-                          key={card.id}
-                          card={card}
-                          level={level}
-                          size="sm"
-                          className="card--mini"
-                        />
-                      ))}
-                    </span>
-                  </div>
-                  <div className="table-check__previous-plays">
-                    {previousSeatLines.map((entry) => (
-                      <span
-                        key={entry.seat}
-                        className={`table-check__previous-seat${
-                          entry.play === null ? ' table-check__previous-seat--pass' : ''
-                        }`}
-                      >
-                        {seatLabel(entry.seat)}{' '}
-                        {entry.play
-                          ? describeHand(entry.play.hand)
-                          : entry.passed
-                            ? '不出'
-                            : '未出牌'}
+              <div
+                className={`table-check__previous${
+                  previousWinningPlay && previousTrick ? '' : ' table-check__previous--empty'
+                }`}
+                role={previousWinningPlay && previousTrick ? 'group' : undefined}
+                aria-label={
+                  previousWinningPlay && previousTrick
+                    ? '上一轮（已结束牌墩）出牌记录'
+                    : undefined
+                }
+                aria-hidden={previousWinningPlay && previousTrick ? undefined : true}
+              >
+                {previousWinningPlay && previousTrick ? (
+                  <>
+                    <div className="table-check__previous-head">
+                      <span className="table-check__previous-tag">
+                        上一轮：{seatLabel(previousWinningPlay.seat)}{' '}
+                        {describeHand(previousWinningPlay.hand)}
                       </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+                      {previousTrick.jiefeng ? (
+                        <span className="table-check__previous-jiefeng">接风</span>
+                      ) : null}
+                      <span className="table-check__previous-cards">
+                        {previousWinningPlay.cards.map((card) => (
+                          <CardComponent
+                            key={card.id}
+                            card={card}
+                            level={level}
+                            size="sm"
+                            className="card--mini"
+                          />
+                        ))}
+                      </span>
+                    </div>
+                    <div className="table-check__previous-plays">
+                      {previousSeatLines.map((entry) => (
+                        <span
+                          key={entry.seat}
+                          className={`table-check__previous-seat${
+                            entry.play === null ? ' table-check__previous-seat--pass' : ''
+                          }`}
+                        >
+                          {seatLabel(entry.seat)}{' '}
+                          {entry.play
+                            ? describeHand(entry.play.hand)
+                            : entry.passed
+                              ? '不出'
+                              : '未出牌'}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
+              </div>
               <div className="table-check__current">
                 {lastPlay && lastMoveBy ? (
                   <>

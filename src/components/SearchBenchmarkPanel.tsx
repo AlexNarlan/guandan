@@ -34,6 +34,9 @@ export interface BenchmarkRunConfig {
 export interface SearchBenchmarkPanelProps {
   /** 运行引擎的回调（由 App 注入：构造观测/Belief/模型/WorkerPool） */
   readonly onRun: (config: BenchmarkRunConfig) => Promise<DanZeroSearchResult | null>;
+  /** 并发核数（受控：与设置面板“并发数”/新大师 WorkerPool 共用）；缺省时面板内自管 */
+  readonly cores?: 1 | 2 | 4;
+  readonly onCoresChange?: (cores: 1 | 2 | 4) => void;
 }
 
 function actionText(action: AgentAction): string {
@@ -47,10 +50,19 @@ function ms(value: number): string {
 const CORE_OPTIONS: readonly (1 | 2 | 4)[] = Object.freeze([1, 2, 4]);
 
 /** 测速与性能体检面板 */
-export function SearchBenchmarkPanel({ onRun }: SearchBenchmarkPanelProps) {
+export function SearchBenchmarkPanel({
+  onRun,
+  cores: controlledCores,
+  onCoresChange,
+}: SearchBenchmarkPanelProps) {
   const [tier, setTier] = useState<DanZeroDepthTier>('balanced');
   const [triggerMode, setTriggerMode] = useState<DanZeroTriggerMode>('tactical');
-  const [cores, setCores] = useState<1 | 2 | 4>(1);
+  const [localCores, setLocalCores] = useState<1 | 2 | 4>(2);
+  const cores = controlledCores ?? localCores;
+  const changeCores = (next: 1 | 2 | 4): void => {
+    if (onCoresChange) onCoresChange(next);
+    else setLocalCores(next);
+  };
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DanZeroSearchResult | null>(null);
@@ -116,12 +128,13 @@ export function SearchBenchmarkPanel({ onRun }: SearchBenchmarkPanelProps) {
           </select>
         </label>
         <label className="benchmark-panel__field">
-          <span className="benchmark-panel__label">并发</span>
+          <span className="benchmark-panel__label">并发数</span>
           <select
             className="settings-select"
             value={cores}
             aria-label="并发核心数"
-            onChange={(event) => setCores(Number(event.target.value) as 1 | 2 | 4)}
+            title="新大师 WorkerPool 与测速共用的并发核数（1/2/4），修改后会保存"
+            onChange={(event) => changeCores(Number(event.target.value) as 1 | 2 | 4)}
           >
             {CORE_OPTIONS.map((item) => (
               <option key={item} value={item}>

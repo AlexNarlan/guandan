@@ -50,7 +50,7 @@ import type { DanZeroSearchResult } from './core/ai_danzero/DanZeroSearchEngine'
 import { loadOnlineMasterAssets, pickOnlineCoreCount } from './core/ai_danzero/onlineMaster';
 import type { OnlineMasterAssets } from './core/ai_danzero/onlineMaster';
 import danZeroKernelUrl from './core/ai_danzero/wasm/danzero_kernel.wasm?url';
-import { WorkerPool } from './workers/WorkerPool';
+import { WorkerPool, clampCores } from './workers/WorkerPool';
 import { loadWeightBuffer } from './utils/modelCache';
 import { SearchBenchmarkPanel } from './components/SearchBenchmarkPanel';
 import type { BenchmarkRunConfig } from './components/SearchBenchmarkPanel';
@@ -68,6 +68,37 @@ import { DEFAULT_PLAN_LABEL, nextSortSelection, resolvePlanSelection } from './u
 
 /** 理牌模式：按大小排序 / 智能理牌（推荐方案 1..N 循环切换） */
 type SortMode = 'natural' | 'plan';
+
+/** 新大师并发核数（1 / 2 / 4），与测速面板共用并持久化 */
+type SearchCoreCount = 1 | 2 | 4;
+const SEARCH_CORES_STORAGE_KEY = 'gdv3.onlineMasterCores';
+
+function loadSearchCores(): SearchCoreCount {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(SEARCH_CORES_STORAGE_KEY);
+      if (raw !== null) {
+        const value = Number(raw);
+        if (value === 1 || value === 2 || value === 4) return value;
+      }
+    } catch {
+      // 隐私模式等 localStorage 不可用：忽略，使用自动核数
+    }
+  }
+  const auto = pickOnlineCoreCount(
+    typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined,
+  );
+  return clampCores(auto) as SearchCoreCount;
+}
+
+function saveSearchCores(cores: SearchCoreCount): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SEARCH_CORES_STORAGE_KEY, String(cores));
+  } catch {
+    // 隐私模式等场景下 localStorage 不可用，当前会话状态仍保留
+  }
+}
 
 interface GameState {
   readonly round: GameRound;
@@ -382,6 +413,21 @@ export default function App() {
   const [searchMasterError, setSearchMasterError] = useState(false);
   /** 新大师主线程实际生效推理后端（wasm / js 回退；null = 未加载） */
   const [onlineBackend, setOnlineBackend] = useState<'wasm' | 'js' | null>(null);
+  /**
+   * 新大师当前 WorkerPool 实际核数（独立 state 触发重渲染：仅改 poolRef 不会刷新 UI 文案）。
+   * null = 尚未创建池 / 正在重建 / 主线程内联。
+   */
+  const [onlinePoolCores, setOnlinePoolCores] = useState<SearchCoreCount | null>(null);
+  /**
+   * 新大师 WorkerPool 并发核数（1/2/4）：设置面板“并发数”与测速面板共用；
+   * 持久化到 localStorage（读取失败时回退 pickOnlineCoreCount 自动值）。
+   */
+  const [searchCores, setSearchCores] = useState<SearchCoreCount>(() => loadSearchCores());
+  const handleSearchCoresChange = (cores: SearchCoreCount): void => {
+    const next = clampCores(cores) as SearchCoreCount;
+    setSearchCores(next);
+    saveSearchCores(next);
+  };
   /** 新大师共享资源（模型 + 权重字节 + 内核字节） */
   const onlineAssetsRef = useRef<OnlineMasterAssets | null>(null);
   /** 新大师多核池（离开档位 / 卸载时释放；失败后置 null 走主线程内联） */
@@ -583,13 +629,15 @@ export default function App() {
         try {
           createdPool = new WorkerPool(
             assets.weightBuffer,
-            pickOnlineCoreCount(),
+            searchCores,
             assets.kernelBytes !== null ? { wasmKernelBytes: assets.kernelBytes } : {},
           );
           poolRef.current = createdPool;
+          setOnlinePoolCores(createdPool.activeCoreCount as SearchCoreCount);
         } catch (error) {
           console.warn('新大师 WorkerPool 创建失败，将退回主线程内联搜索：', error);
           poolRef.current = null;
+          setOnlinePoolCores(null);
         }
         setOnlineBackend(assets.backend);
         setSearchMasterReady(true);
@@ -603,9 +651,11 @@ export default function App() {
       if (createdPool !== null) createdPool.dispose();
       if (poolRef.current === createdPool) poolRef.current = null;
       onlineAssetsRef.current = null;
+      rosterRef.current = null;
+      setOnlinePoolCores(null);
       setSearchMasterReady(false);
     };
-  }, [difficulty]);
+  }, [difficulty, searchCores]);
 
   // 进贡 / 还贡桌面展示：停留 2.8 秒后自动进入首轮出牌（也可点【立即开始】提前跳过）
   useEffect(() => {
@@ -656,7 +706,13 @@ export default function App() {
     }
   };
 
-  const benchmarkPanel = <SearchBenchmarkPanel onRun={runBenchmark} />;
+  const benchmarkPanel = (
+    <SearchBenchmarkPanel
+      onRun={runBenchmark}
+      cores={searchCores}
+      onCoresChange={handleSearchCoresChange}
+    />
+  );
   /** 进贡 / 还贡展示期间锁定操作，展示结束后才正式进入首轮出牌 */
   const humanTurn =
     round !== null && !round.isFinished && round.currentTurn === HUMAN_SEAT && ceremony === null;
@@ -802,6 +858,21 @@ export default function App() {
       next.add(cardId);
       return next;
     });
+    playSound('select');
+  }
+
+  /** 【取消】：清空当前选中的牌（普通出牌 / 还贡选牌） */
+  function handleCancelSelection() {
+    if (tributePending) {
+      if (!flow?.selectedId) return;
+      setFlow((prev) => (prev && prev.selectedId ? { ...prev, selectedId: null } : prev));
+      playSound('select');
+      return;
+    }
+    if (!humanTurn || selected.size === 0) return;
+    hintCursorRef.current = 0;
+    setHintNote(null);
+    setSelected(new Set<string>());
     playSound('select');
   }
 
@@ -1232,13 +1303,15 @@ export default function App() {
             ? 'DanZero 权重加载中…（暂由困难级 AI 代打，就绪后自动接管）'
             : difficulty === 'danzeroSearch'
               ? searchMasterReady
-                ? `新大师已启用：神经网络 + 树搜索（${onlineBackend === 'wasm' ? 'WASM 加速' : 'JS 回退'}${poolRef.current ? ` · ${poolRef.current.activeCoreCount} 核并行` : ' · 单线程内联'}）`
+                ? `新大师已启用：神经网络 + 树搜索（${onlineBackend === 'wasm' ? 'WASM 加速' : 'JS 回退'}${poolRef.current ? ` · ${onlinePoolCores ?? poolRef.current.activeCoreCount} 核并行` : ' · 单线程内联'}）`
                 : searchMasterError
                   ? '新大师资源加载失败，暂由困难级 AI 代打（可重新选择该档位重试）'
                   : '新大师资源加载中…（暂由困难级 AI 代打，就绪后自动接管）'
               : null
         }
         benchmark={benchmarkPanel}
+        searchCores={searchCores}
+        onSearchCoresChange={handleSearchCoresChange}
         planCount={planCount}
         onPlanCountChange={handlePlanCountChange}
         smartSelect={smartSelectOn}
@@ -1280,6 +1353,8 @@ export default function App() {
           onToggleCard={tributePending ? handleTributeHandSelect : handleToggleCard}
           onPlay={handlePlay}
           onPass={handlePass}
+          onCancel={handleCancelSelection}
+          canCancel={tributePending ? flow?.selectedId != null : selected.size > 0}
           onSort={handleSort}
           onHint={handleHint}
         />
