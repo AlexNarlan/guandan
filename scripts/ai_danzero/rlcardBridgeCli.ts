@@ -13,6 +13,10 @@ import { resolve } from 'node:path';
 import { evaluateAll } from '../../src/core/CardEvaluator';
 import { BOMB_TIER } from '../../src/core/types';
 import type { Card, Level, Suit } from '../../src/core/types';
+import { loadAIConfig } from '../../src/core/ai_v2/config';
+import type { AIConfig } from '../../src/core/ai_v2/config';
+import { configForDifficulty } from '../../src/core/ai_v2/difficulty';
+import { HeuristicAgent } from '../../src/core/ai_v2/decision';
 import { comboFromHand } from '../../src/core/ai_v2/adapter';
 import type { Agent, Combo, Observation, PlayRecord, Seat } from '../../src/core/ai_v2/types';
 import { DanZeroModel } from '../../src/core/ai_danzero/DanZeroModel';
@@ -30,28 +34,42 @@ function arg(name: string, fallback = ''): string {
 const mode = arg('--mode', 'search');
 const tier = arg('--tier', 'balanced') as DanZeroDepthTier;
 const useEquity = arg('--equity', '0') === '1';
+const isHeuristicMode = mode === 'hard' || mode === 'heuristic';
 const weightsPath = resolve(process.cwd(), arg('--weights', 'public/models/danzero_weights.bin'));
 const kernelPath = resolve(
   process.cwd(),
   arg('--kernel', 'src/core/ai_danzero/wasm/danzero_kernel.wasm'),
 );
 
-const weights = readFileSync(weightsPath);
-let model: DanZeroModel;
-try {
-  const kernel = DanZeroWasmKernel.instantiate(readFileSync(kernelPath), weights);
-  model = new DanZeroModel(weights, { backend: 'wasm', wasmKernel: kernel });
-} catch {
-  model = new DanZeroModel(weights);
+let model: DanZeroModel | null = null;
+if (!isHeuristicMode) {
+  const weights = readFileSync(weightsPath);
+  try {
+    const kernel = DanZeroWasmKernel.instantiate(readFileSync(kernelPath), weights);
+    model = new DanZeroModel(weights, { backend: 'wasm', wasmKernel: kernel });
+  } catch {
+    model = new DanZeroModel(weights);
+  }
 }
 const equityTable = useEquity ? createMatchEquityTable() : null;
+const hardConfig: AIConfig | null = isHeuristicMode
+  ? (configForDifficulty(
+      'hard',
+      loadAIConfig(
+        readFileSync(resolve(process.cwd(), 'src/core/ai_v2/tunedParams.json'), 'utf8'),
+      ) as AIConfig,
+    ) as AIConfig)
+  : null;
 
 function newAgent(): Agent {
+  if (hardConfig !== null) {
+    return new HeuristicAgent({ config: hardConfig, name: 'bridge-hard-expert' });
+  }
   if (mode === 'danzero') {
-    return new DanZeroAgent({ model, useMinusOneForPassOnly: true, name: 'bridge-danzero' });
+    return new DanZeroAgent({ model: model as DanZeroModel, useMinusOneForPassOnly: true, name: 'bridge-danzero' });
   }
   return new DanZeroSearchAgent({
-    model,
+    model: model as DanZeroModel,
     tier,
     triggerMode: 'tactical',
     useMinusOneForPassOnly: true,
@@ -274,6 +292,9 @@ function comboSignature(combo: Combo): string {
   return `${combo.type}|${combo.cards.map(cardKey).sort().join(',')}`;
 }
 
+const fallbackStats = { cardMatch: 0, pass: 0, first: 0 };
+let fallbackDetailLogged = 0;
+
 function handleDecide(state: Record<string, unknown>): { idx: number } {
   const { obs, combos, rawIndexes, passIndex } = buildObservation(state);
   const canPass = passIndex >= 0;
@@ -291,7 +312,41 @@ function handleDecide(state: Record<string, unknown>): { idx: number } {
     const sig = comboSignature(chosen as Combo);
     pos = combos.findIndex((c) => comboSignature(c) === sig);
   }
-  if (pos < 0) throw new Error('rlcardBridge: 智能体返回的动作不在合法列表中');
+  if (pos < 0) {
+    // 规则差异兜底（v2 启发式困难档的残局搜索会按自身引擎重算合法动作）：
+    // 1) 同牌面、类型判定不同 → 映射到 rlcard 合法动作；
+    // 2) 仍找不到 → 可 pass 则 pass，否则取首个合法动作；并记录统计供报告披露。
+    const chosenCards = chosen as Combo;
+    const cardSet = chosenCards.cards
+      .map((card) => `${card.suit}|${card.rank}`)
+      .sort()
+      .join(',');
+    pos = combos.findIndex(
+      (c) =>
+        c.cards
+          .map((card) => `${card.suit}|${card.rank}`)
+          .sort()
+          .join(',') === cardSet,
+    );
+    if (fallbackDetailLogged < 5) {
+      fallbackDetailLogged += 1;
+      console.error(
+        `[bridge-fallback-detail] chosen=${comboSignature(chosenCards)} hand=${obs.hand
+          .map((card) => `${card.suit}-${card.rank}`)
+          .join(',')} legal=${combos.map(comboSignature).join(';')}`,
+      );
+    }
+    if (pos >= 0) {
+      fallbackStats.cardMatch += 1;
+      return { idx: rawIndexes[pos] };
+    }
+    if (canPass) {
+      fallbackStats.pass += 1;
+      return { idx: passIndex };
+    }
+    fallbackStats.first += 1;
+    return { idx: rawIndexes[0] };
+  }
   return { idx: rawIndexes[pos] };
 }
 
@@ -308,6 +363,14 @@ process.stdin.on('data', (chunk: string) => {
     try {
       const req = JSON.parse(line) as { cmd?: string; state?: Record<string, unknown> };
       if (req.cmd === 'reset') {
+        if (fallbackStats.cardMatch + fallbackStats.pass + fallbackStats.first > 0) {
+          console.error(
+            `[bridge-fallback] cardMatch=${fallbackStats.cardMatch} pass=${fallbackStats.pass} first=${fallbackStats.first}`,
+          );
+          fallbackStats.cardMatch = 0;
+          fallbackStats.pass = 0;
+          fallbackStats.first = 0;
+        }
         agent = newAgent();
         process.stdout.write(JSON.stringify({ ok: true }) + '\n');
       } else if (req.cmd === 'decide') {

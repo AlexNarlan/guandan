@@ -164,7 +164,7 @@ def reset_agents(agents):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--ours', default='search', choices=['search', 'quick', 'danzero'])
+    parser.add_argument('--ours', default='search', choices=['search', 'quick', 'danzero', 'hard'])
     parser.add_argument('--tier', default='balanced', choices=['speed', 'balanced', 'deep'])
     parser.add_argument('--equity', action='store_true', help='新大师 rollout 启用整场权益表')
     parser.add_argument('--opponent', default='base7')
