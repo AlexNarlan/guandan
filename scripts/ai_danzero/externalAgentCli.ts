@@ -7,7 +7,9 @@
  *
  * 启动：
  *   node scripts/ai_danzero/out/externalAgent.mjs --agent hard|danzero|search|quick \
- *        [--tier balanced|speed|deep] [--equity] [--weights ...] [--kernel ...]
+ *        [--tier balanced|speed|deep] [--equity] [--weights ...] [--kernel ...] \
+ *        [--rollout-total N] [--fatal-threshold N]
+ *   --rollout-total / --fatal-threshold 为实验用运行时覆盖（不改引擎默认值）。
  *
  * 命令（每行一个 JSON 请求，响应也是一行 JSON）：
  *   {"cmd":"hello"} → {"ok":true,"protocol":"gd-agent-v1","agent":"<mode>"}
@@ -49,7 +51,11 @@ import { DanZeroModel } from '../../src/core/ai_danzero/DanZeroModel';
 import { DanZeroWasmKernel } from '../../src/core/ai_danzero/wasm/kernel';
 import { DanZeroAgent } from '../../src/core/ai_danzero/DanZeroAgent';
 import { DanZeroSearchAgent } from '../../src/core/ai_danzero/DanZeroSearchAgent';
-import type { DanZeroDepthTier } from '../../src/core/ai_danzero/DanZeroSearchEngine';
+import { searchParametersForTier } from '../../src/core/ai_danzero/DanZeroSearchEngine';
+import type {
+  DanZeroDepthTier,
+  DanZeroSearchParameters,
+} from '../../src/core/ai_danzero/DanZeroSearchEngine';
 import { createMatchEquityTable } from '../../src/core/ai_danzero/MatchEquity';
 
 const argv = process.argv.slice(2);
@@ -67,6 +73,31 @@ const kernelPath = resolve(
 );
 const tunedPath = resolve(process.cwd(), arg('--tuned-params', 'src/core/ai_v2/tunedParams.json'));
 const isHeuristic = agentMode === 'hard' || agentMode === 'heuristic';
+
+/** 运行时搜索参数覆盖（仅用于实验；未传时完全使用 searchParametersForTier 默认值） */
+function intArg(name: string): number | null {
+  const raw = arg(name, '');
+  if (raw === '') return null;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) {
+    throw new Error(`externalAgent: ${name} 需要非负整数，实际为 ${raw}`);
+  }
+  return value;
+}
+const rolloutTotalOverride = intArg('--rollout-total');
+const fatalThresholdOverride = intArg('--fatal-threshold');
+const searchParamOverrides: Partial<DanZeroSearchParameters> = {
+  ...(rolloutTotalOverride !== null ? { rolloutTotalCards: rolloutTotalOverride } : {}),
+  ...(fatalThresholdOverride !== null
+    ? { endgameFatalThreshold: fatalThresholdOverride }
+    : {}),
+};
+const searchParams: DanZeroSearchParameters | null =
+  Object.keys(searchParamOverrides).length > 0
+    ? { ...searchParametersForTier(tier), ...searchParamOverrides }
+    : agentMode === 'search' || agentMode === 'quick'
+      ? searchParametersForTier(tier)
+      : null;
 
 let model: DanZeroModel | null = null;
 if (!isHeuristic) {
@@ -102,6 +133,7 @@ function createAgent(): Agent {
     useMinusOneForPassOnly: true,
     forceQuick: agentMode === 'quick',
     matchEquityTable: equityTable,
+    ...(searchParams !== null ? { params: searchParams } : {}),
     name: `external-${agentMode}`,
   });
 }
@@ -447,7 +479,19 @@ process.stdin.on('data', (chunk: string) => {
       const cmd = String(req.cmd ?? '');
       if (cmd === 'hello') {
         process.stdout.write(
-          JSON.stringify({ ok: true, protocol: 'gd-agent-v1', agent: agentMode }) + '\n',
+          JSON.stringify({
+            ok: true,
+            protocol: 'gd-agent-v1',
+            agent: agentMode,
+            ...(searchParams !== null
+              ? {
+                  searchParams: {
+                    rolloutTotalCards: searchParams.rolloutTotalCards ?? null,
+                    endgameFatalThreshold: searchParams.endgameFatalThreshold,
+                  },
+                }
+              : {}),
+          }) + '\n',
         );
       } else if (cmd === 'reset') {
         agent = createAgent();

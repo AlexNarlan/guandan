@@ -3,7 +3,8 @@
 本目录提供一套与具体棋牌平台解耦的对外比赛接口：
 
 - **协议实现**：`externalAgentCli.ts` → 打包为 `out/externalAgent.mjs`
-  （`node out/externalAgent.mjs --agent hard|danzero|search|quick`）
+  （`node out/externalAgent.mjs --agent hard|danzero|search|quick`；
+  实验期可用 `--rollout-total N`、`--fatal-threshold N` 运行时覆盖搜索参数，不改引擎默认值）
 - **通用 Python 客户端**：`gd_agent_client.py`（只依赖标准库，实现 `gd-agent-v1`）
 - **rlcard 适配器**：`rlcard_external.py`（把 rlcard-guandan 的玩家状态/动作映射到本协议）
 - **通用并行竞技场**：`arena.py`（任意两个选手对战、座位互换配对、并行、断点续跑）
@@ -55,7 +56,8 @@
 `arena.py` 的选手规格：
 
 - `ours:<mode>`：我方智能体（`hard` = 启发式困难档 tunedParams + hard；`danzero`；`search`；`quick`）。
-  支持查询参数，如 `ours:search?tier=balanced&equity=1`、`ours:hard?tuned=src/core/ai_v2/tunedParams.json`。
+  支持查询参数，如 `ours:search?tier=balanced&equity=1`、`ours:hard?tuned=src/core/ai_v2/tunedParams.json`；
+  搜索参数运行时覆盖：`ours:search?rolloutTotal=30&fatalThreshold=5`（对应 `--rollout-total` / `--fatal-threshold`）。
 - `rlcard:<name>`：rlcard 内置智能体（`random` / `base1..base8` / `danzero` / `perfectdan` / `danzero_plus` / `dmc`）。
 - `ext:<command>`：任意实现 `gd-agent-v1` 的外部智能体命令（shell 词法拆分，每座位一个进程）。
 

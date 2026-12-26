@@ -93,7 +93,16 @@ def build_external_command(parsed: dict) -> list[str]:
         cmd += ['--kernel', params['kernel']]
     if 'tuned' in params:
         cmd += ['--tuned-params', params['tuned']]
+    if 'rolloutTotal' in params:
+        cmd += ['--rollout-total', params['rolloutTotal']]
+    elif 'rolloutTotalCards' in params:
+        cmd += ['--rollout-total', params['rolloutTotalCards']]
+    if 'fatalThreshold' in params:
+        cmd += ['--fatal-threshold', params['fatalThreshold']]
+    elif 'endgameFatalThreshold' in params:
+        cmd += ['--fatal-threshold', params['endgameFatalThreshold']]
     return cmd
+
 
 class SideAgents:
     """一个选手在四个绝对座位上的 rlcard 智能体（我方/外部进程按座位隔离）。"""
