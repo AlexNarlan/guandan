@@ -42,6 +42,8 @@ const NORMAL_BOMB_TIER_BY_SIZE: Readonly<Record<number, BombTierValue>> = {
   6: BOMB_TIER.SIX,
   7: BOMB_TIER.SEVEN,
   8: BOMB_TIER.EIGHT,
+  9: BOMB_TIER.NINE,
+  10: BOMB_TIER.TEN,
 };
 
 /** 炸弹类牌型（炸弹 / 同花顺 / 天王炸） */
@@ -76,7 +78,7 @@ export function bombTierOf(type: ComboType, size: number): BombTierValue {
 /**
  * 组合键的类别基数：
  * 非炸弹 single..steelPlate = 1..7；炸弹类按牌力档 = 7 + 炸弹等级，
- * 即 4 张炸 8 < 5 张炸 9 < 同花顺 10 < 6 张炸 11 < 7 张炸 12 < 8 张炸 13 < 天王炸 14。
+ * 即 4 张炸 8 < 5 张炸 9 < 同花顺 10 < 6 张炸 11 < 7 张炸 12 < 8 张炸 13 < 9 张炸 14 < 10 张炸 15 < 天王炸 16。
  */
 export function comboClassBase(type: ComboType, size: number): number {
   if (isBombClassType(type)) return 7 + bombTierOf(type, size);

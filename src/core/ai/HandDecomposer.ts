@@ -160,8 +160,12 @@ function bombTierForSize(size: number): BombTierValue {
       return BOMB_TIER.SIX;
     case 7:
       return BOMB_TIER.SEVEN;
-    default:
+    case 8:
       return BOMB_TIER.EIGHT;
+    case 9:
+      return BOMB_TIER.NINE;
+    default:
+      return BOMB_TIER.TEN;
   }
 }
 
@@ -349,7 +353,7 @@ function extractJokerBomb(state: BuildState): void {
   }
 }
 
-/** 自然炸弹：4 - 8 张同点数（不使用逢人配） */
+/** 自然炸弹：4 - 8 张同点数（不使用逢人配；两副牌自然牌上限 8 张） */
 function extractNaturalBombs(state: BuildState): void {
   for (const rank of NORMAL_RANKS) {
     const list = state.byRank.get(rank);
@@ -705,7 +709,7 @@ function upgradeWithWild(group: WorkingGroup, wild: Card): WorkingGroup | null {
       wastedWilds: 0,
     };
   }
-  if (group.kind === 'bomb' && group.cards.length < 8) {
+  if (group.kind === 'bomb' && group.cards.length < 10) {
     return {
       kind: 'bomb',
       cards,

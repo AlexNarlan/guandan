@@ -59,7 +59,7 @@ export interface Card {
  * - straight        顺子（恰好 5 张连牌，A 可作 1 或 14）
  * - consecutivePairs 连对 / 木板（恰好 3 连对，6 张）
  * - steelPlate      钢板（恰好 2 连三张，6 张）
- * - bomb            普通炸弹（4 - 8 张同点数）
+ * - bomb            普通炸弹（4 - 10 张同点数：8 张自然牌 + 2 张逢人配）
  * - straightFlush   同花顺炸弹（5 张同花连牌）
  * - jokerBomb       天王炸（4 张王：2 小王 + 2 大王）
  */
@@ -79,7 +79,7 @@ export type PatternKind = (typeof PATTERN_KINDS)[number];
 
 /**
  * 炸弹等级（非炸弹为 NONE）。
- * 大小顺序：4 张炸 < 5 张炸 < 同花顺 < 6 张炸 < 7 张炸 < 8 张炸 < 天王炸
+ * 大小顺序：4 张炸 < 5 张炸 < 同花顺 < 6 张炸 < 7 张炸 < 8 张炸 < 9 张炸 < 10 张炸 < 天王炸
  */
 export const BOMB_TIER = {
   NONE: 0,
@@ -89,7 +89,9 @@ export const BOMB_TIER = {
   SIX: 4,
   SEVEN: 5,
   EIGHT: 6,
-  JOKER: 7,
+  NINE: 7,
+  TEN: 8,
+  JOKER: 9,
 } as const;
 export type BombTierValue = (typeof BOMB_TIER)[keyof typeof BOMB_TIER];
 

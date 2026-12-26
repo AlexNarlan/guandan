@@ -38,7 +38,7 @@ export type ComboType =
   | 'straightFlush'
   | 'jokerBomb';
 
-/** 炸弹类牌型：炸弹（4-8 张）、同花顺、天王炸 */
+/** 炸弹类牌型：炸弹（4-10 张）、同花顺、天王炸 */
 export const BOMB_CLASS_TYPES: readonly ComboType[] = ['bomb', 'straightFlush', 'jokerBomb'];
 
 /**

@@ -26,3 +26,5 @@ dist-ssr
 # UX 验证截图（本地证据）
 .ux-evidence
 scripts/ai_danzero/out/
+
+scripts/ai_danzero/__pycache__/

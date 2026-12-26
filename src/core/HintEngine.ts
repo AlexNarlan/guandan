@@ -11,7 +11,7 @@
 
 import { BOMB_TIER, NORMAL_RANKS, SUITS } from './types';
 import type { Card, EvaluatedHand, Level, NormalRank, PatternKind, Rank } from './types';
-import { canBeat, evaluateAll, isWildCard } from './CardEvaluator';
+import { MAX_BOMB_SIZE, canBeat, evaluateAll, isWildCard } from './CardEvaluator';
 import { describeHand } from './GameRound';
 
 export interface HintPlay {
@@ -149,13 +149,22 @@ function collectCombos(profile: Profile): Card[][] {
   for (let start = 1; start <= 12; start += 1) {
     const picked: Card[] = [];
     let missing = 0;
+    let wildPairInvalid = false;
     for (let value = start; value < start + 3; value += 1) {
-      const group = profile.byRank.get(seqRank(value)) ?? [];
+      const rank = seqRank(value);
+      const group = profile.byRank.get(rank) ?? [];
       const take = Math.min(2, group.length);
+      if (take === 0 && rank !== profile.level) {
+        // 逢人配不能凭空组成非级牌点数的对子（与引擎 / rlcard 规则一致）
+        wildPairInvalid = true;
+        break;
+      }
       picked.push(...group.slice(0, take));
       missing += 2 - take;
     }
-    if (missing <= wilds.length) add([...picked, ...wildsFor(missing)]);
+    if (!wildPairInvalid && missing <= wilds.length) {
+      add([...picked, ...wildsFor(missing)]);
+    }
   }
 
   // 钢板（2 连三张，6 张）
@@ -171,9 +180,9 @@ function collectCombos(profile: Profile): Card[][] {
     if (missing <= wilds.length) add([...picked, ...wildsFor(missing)]);
   }
 
-  // 普通炸弹（4 - 8 张同点数，可用逢人配补齐）
+  // 普通炸弹（4 - 10 张同点数，可用逢人配补齐）
   for (const group of profile.byRank.values()) {
-    const maxSize = Math.min(8, group.length + wilds.length);
+    const maxSize = Math.min(MAX_BOMB_SIZE, group.length + wilds.length);
     for (let size = 4; size <= maxSize; size += 1) {
       const naturalUsed = Math.min(group.length, size);
       const wildsUsed = size - naturalUsed;
@@ -183,7 +192,7 @@ function collectCombos(profile: Profile): Card[][] {
   }
   // 全部由逢人配组成的级牌炸弹
   if (wilds.length >= 4) {
-    for (let size = 4; size <= Math.min(8, wilds.length); size += 1) {
+    for (let size = 4; size <= Math.min(MAX_BOMB_SIZE, wilds.length); size += 1) {
       add(wildsFor(size));
     }
   }

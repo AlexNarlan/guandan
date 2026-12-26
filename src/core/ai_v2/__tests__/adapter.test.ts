@@ -342,17 +342,18 @@ describe('进还贡合法集合（TributeManager 映射）', () => {
     expect(single[0].rank).toBe('9');
   });
 
-  it('还贡候选为点数不大于 10 且非逢人配的牌', () => {
+  it('还贡候选为点数不大于 10 且非级牌（含逢人配）的牌', () => {
     const hand = cards('S3', 'S10', 'SJ', 'H2', 'S2', 'LJ');
     const wildCard = hand.find((card) => card.suit === 'hearts')!;
     const options = returnCardOptions(hand, level);
-    expect(options.map((card) => card.rank).sort()).toEqual(['10', '2', '3']);
+    // 打 2：S2 是级牌（各花色均不可还），只剩 3 与 10
+    expect(options.map((card) => card.rank).sort()).toEqual(['10', '3']);
     expect(options.some((card) => card.id === wildCard.id)).toBe(false);
     expect(options.some((card) => card.rank === 'J' || card.rank === 'smallJoker')).toBe(false);
   });
 
-  it('手中没有不大于 10 的牌时回退到除逢人配外最小的牌（与 TributeManager 兜底一致）', () => {
+  it('手中没有不大于 10 的非级牌时回退到除逢人配外全部牌可选（与 rlcard 兜底一致）', () => {
     const options = returnCardOptions(cards('SJ', 'SQ', 'SK'), level);
-    expect(options.map((card) => card.rank)).toEqual(['J']);
+    expect(options.map((card) => card.rank)).toEqual(['J', 'Q', 'K']);
   });
 });

@@ -125,10 +125,10 @@ describe('抗贡判定', () => {
 });
 
 describe('还贡牌规则与默认策略', () => {
-  it('isReturnableCard：≤10 的非王牌可还贡，逢人配与王牌不可', () => {
+  it('isReturnableCard：≤10 的非级牌非王牌可还贡，级牌（含逢人配）与王牌不可', () => {
     expect(isReturnableCard(parseCard('S3'), '5')).toBe(true);
     expect(isReturnableCard(parseCard('S10'), '5')).toBe(true);
-    expect(isReturnableCard(parseCard('S5'), '5')).toBe(true); // 级牌按牌面 5 ≤ 10
+    expect(isReturnableCard(parseCard('S5'), '5')).toBe(false); // 级牌各花色均不可还
     expect(isReturnableCard(parseCard('H5'), '5')).toBe(false); // 逢人配
     expect(isReturnableCard(parseCard('SJ'), '5')).toBe(false);
     expect(isReturnableCard(parseCard('SA'), '5')).toBe(false);

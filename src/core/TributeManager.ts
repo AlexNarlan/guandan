@@ -6,7 +6,7 @@
  *    免除进贡与还贡，由上一局头游先出牌。
  * 2. 单贡（一三名 / 一四名）：
  *    - 末游向头游进贡除红桃级牌（逢人配）外最大的一张牌；
- *    - 头游还一张 ≤10 的牌（不能还逢人配；若手中没有 ≤10 的牌则还除逢人配外最小的牌）给末游；
+ *    - 头游还一张 ≤10 的牌（不能还级牌 / 逢人配；若手中没有 ≤10 的非级牌则还除逢人配外最小的牌）给末游；
  *    - 进贡者（末游）获得首圈出牌权。
  * 3. 双贡（双下，严格按正统规矩）：
  *    - 败方两人各自拿出除逢人配外最大的单张；
@@ -50,19 +50,16 @@ export interface TributeChoiceStrategies {
 
 /**
  * 可还贡的牌池（用于人类还贡交互与合法性校验）：
- * - 正常：手牌中所有点数 ≤ 10 且非逢人配的牌；
- * - 极端情况（手牌均 > 10 或仅剩逢人配）：放开“除逢人配外最小的牌”可选
- *   （与 defaultChooseReturnCard 的兜底策略保持一致）；
- * - 手牌全为逢人配时，返回其中最小的一张。
+ * - 正常：手牌中所有点数 ≤ 10 且非级牌（含逢人配；级牌各花色均视为大于 A）的牌；
+ * - 极端情况（手牌没有 ≤10 的非级牌）：按 rlcard / 常规兜底放开“除逢人配外的任意牌”可选；
+ * - 手牌全为逢人配时，返回全部手牌（避免返回空集合）。
  */
 export function returnableCards(hand: readonly Card[], level: Level): Card[] {
   if (hand.length === 0) return [];
   const legal = hand.filter((card) => isReturnableCard(card, level));
   if (legal.length > 0) return legal;
   const nonWild = hand.filter((card) => !isWildCard(card, level));
-  const pool = nonWild.length > 0 ? nonWild : [...hand];
-  const minValue = Math.min(...pool.map((card) => effectiveRankValue(card.rank, level)));
-  return pool.filter((card) => effectiveRankValue(card.rank, level) === minValue);
+  return nonWild.length > 0 ? nonWild : [...hand];
 }
 
 export interface SettleTributeInput {
@@ -144,10 +141,11 @@ export function canResistTribute(
   return bigJokerCount >= 2;
 }
 
-/** 该牌能否作为还贡牌：非王牌、非逢人配、牌面点数不大于 10 */
+/** 该牌能否作为还贡牌：非王牌、非级牌（所有花色，含逢人配）、牌面点数不大于 10 */
 export function isReturnableCard(card: Card, level: Level): boolean {
   if (isJokerRank(card.rank) || card.suit === null) return false;
   if (isWildCard(card, level)) return false;
+  if (card.rank === level) return false;
   return naturalValue(card.rank) <= 10;
 }
 

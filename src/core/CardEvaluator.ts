@@ -12,7 +12,7 @@
  *    - 连续牌型（顺子 / 连对 / 钢板 / 同花顺）：比较序列最大牌的自然点数，
  *      A 可作 1（A2345、AA2233、AAA222 为最小）或作 14（10JQKA、QQKKAA、KKKAAA 为最大），
  *      级牌在连续牌型中按自然点数参与比较；
- *    - 炸弹：4 张炸 < 5 张炸 < 同花顺 < 6 张炸 < 7 张炸 < 8 张炸 < 天王炸，
+ *    - 炸弹：4 张炸 < 5 张炸 < 同花顺 < 6 张炸 < 7 张炸 < 8 张炸 < 9 张炸 < 10 张炸 < 天王炸，
  *      同级炸弹再比较点数（同花顺比较序列最大牌）。
  * 4. 禁止炸弹降级：只要一组牌存在炸弹 / 同花顺 / 天王炸解释（bombTier > 0），
  *    evaluateAll 只保留炸弹类解释，绝不允许再把同一组牌降级解释为普通非炸弹牌型
@@ -42,10 +42,10 @@ import type {
   WildAssignment,
 } from './types';
 
-/** 普通炸弹张数范围 */
+/** 普通炸弹张数范围（8 张自然牌 + 2 张逢人配 = 10 张） */
 export const MIN_BOMB_SIZE = 4;
-export const MAX_BOMB_SIZE = 8;
-/** 一手合法牌的最大张数（8 张炸弹）；超过的一律非法 */
+export const MAX_BOMB_SIZE = 10;
+/** 一手合法牌的最大张数（10 张炸弹）；超过的一律非法 */
 export const MAX_HAND_SIZE = MAX_BOMB_SIZE;
 
 /** 顺子固定 5 张；A 可作 1（A2345）或 14（10JQKA） */
@@ -145,6 +145,10 @@ function bombTierForSize(length: number): BombTierValue {
       return BOMB_TIER.SEVEN;
     case 8:
       return BOMB_TIER.EIGHT;
+    case 9:
+      return BOMB_TIER.NINE;
+    case 10:
+      return BOMB_TIER.TEN;
     default:
       return BOMB_TIER.NONE;
   }
@@ -168,7 +172,7 @@ function evaluateSingle(card: Card, level: Level): EvaluatedHand {
 }
 
 /**
- * 同点数牌型：对子（2 张）、三张（3 张）、普通炸弹（4 - 8 张）。
+ * 同点数牌型：对子（2 张）、三张（3 张）、普通炸弹（4 - 10 张）。
  *
  * 规则：
  * - 非百搭牌必须全部同点数；若有王参与，则只能是不含百搭的两张相同王组成对子
@@ -337,6 +341,7 @@ function buildSequenceHands(
   cards: readonly Card[],
   others: readonly Card[],
   wilds: readonly Card[],
+  level: Level,
 ): EvaluatedHand[] {
   // 连续牌型不含王
   if (others.some((card) => isJokerRank(card.rank))) return [];
@@ -384,17 +389,26 @@ function buildSequenceHands(
 
     const needs: WildNeed[] = [];
     let missing = 0;
+    let wildPairInvalid = false;
     for (let value = start; value <= end; value += 1) {
       const deficit = rule.copiesPerRank - (have.get(value) ?? 0);
       if (deficit > 0) {
+        const neededRank = seqValueToRank(value);
+        // 逢人配不能凭空组成任意点数的对子：连对中某点数没有自然牌时，
+        // 只有该点数本身就是当前级牌（两逢人配可组成级牌对）才合法。
+        if (rule.kind === 'consecutivePairs' && deficit === 2 && neededRank !== level) {
+          wildPairInvalid = true;
+          break;
+        }
         missing += deficit;
         needs.push({
-          rank: seqValueToRank(value),
+          rank: neededRank,
           count: deficit,
           suit: rule.sameSuit ? flushSuit : null,
         });
       }
     }
+    if (wildPairInvalid) continue;
     if (missing !== wilds.length) continue;
 
     results.push({
@@ -484,7 +498,11 @@ function compareEvaluatedStrength(a: EvaluatedHand, b: EvaluatedHand): number {
  * - 同花顺与普通顺子并存时只保留同花顺炸弹解释（禁止炸弹降级）。
  * 无法组成任何合法牌型时返回空数组。
  */
-export function evaluateAll(cards: readonly Card[], level: Level): EvaluatedHand[] {
+export function evaluateAll(
+  cards: readonly Card[],
+  level: Level,
+  options: { readonly keepNonBomb?: boolean } = {},
+): EvaluatedHand[] {
   if (cards.length === 0 || cards.length > MAX_HAND_SIZE) return [];
   // 同一张牌不能重复使用
   if (new Set(cards.map((card) => card.id)).size !== cards.length) return [];
@@ -510,16 +528,18 @@ export function evaluateAll(cards: readonly Card[], level: Level): EvaluatedHand
     case 5:
       results.push(...buildSameRankHand('bomb', cards, others, wilds, level));
       results.push(...evaluateFullHouse(cards, others, wilds, level));
-      results.push(...buildSequenceHands(STRAIGHT_RULE, cards, others, wilds));
-      results.push(...buildSequenceHands(STRAIGHT_FLUSH_RULE, cards, others, wilds));
+      results.push(...buildSequenceHands(STRAIGHT_RULE, cards, others, wilds, level));
+      results.push(...buildSequenceHands(STRAIGHT_FLUSH_RULE, cards, others, wilds, level));
       break;
     case 6:
       results.push(...buildSameRankHand('bomb', cards, others, wilds, level));
-      results.push(...buildSequenceHands(CONSECUTIVE_PAIRS_RULE, cards, others, wilds));
-      results.push(...buildSequenceHands(STEEL_PLATE_RULE, cards, others, wilds));
+      results.push(...buildSequenceHands(CONSECUTIVE_PAIRS_RULE, cards, others, wilds, level));
+      results.push(...buildSequenceHands(STEEL_PLATE_RULE, cards, others, wilds, level));
       break;
     case 7:
     case 8:
+    case 9:
+    case 10:
       results.push(...buildSameRankHand('bomb', cards, others, wilds, level));
       break;
     default:
@@ -527,7 +547,10 @@ export function evaluateAll(cards: readonly Card[], level: Level): EvaluatedHand
   }
 
   results.sort(compareEvaluatedStrength);
-  // 禁止炸弹降级：只要存在炸弹 / 同花顺 / 天王炸解释，就剔除所有普通非炸弹解释
+  // 禁止炸弹降级：只要存在炸弹 / 同花顺 / 天王炸解释，就剔除所有普通非炸弹解释。
+  // keepNonBomb 仅供跨引擎兼容层（如 rlcard 允许 888+两张逢人配 同时声明为三带二）解析对端动作类型；
+  // 我方核心规则（GameRound / 提示 / AI 决策）始终使用默认的严格口径。
+  if (options.keepNonBomb) return results;
   const hasBombInterpretation = results.some((hand) => hand.bombTier > BOMB_TIER.NONE);
   return hasBombInterpretation
     ? results.filter((hand) => hand.bombTier > BOMB_TIER.NONE)

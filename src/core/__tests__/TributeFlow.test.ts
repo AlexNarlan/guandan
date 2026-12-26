@@ -56,9 +56,9 @@ describe('returnableCards：合法还贡牌池', () => {
     expect(labels(returnableCards(hand, '5'))).toEqual(['♠9', '♠3', '♠10']);
   });
 
-  it('极端情况（全手均 > 10）：放开除逢人配外最小的牌', () => {
+  it('极端情况（全手均 > 10 / 级牌）：放开除逢人配外的全部牌可选（与 rlcard 一致）', () => {
     const hand = cards('SA', 'SK', 'SQ', 'SJ', 'H5');
-    expect(labels(returnableCards(hand, '5'))).toEqual(['♠J']);
+    expect(labels(returnableCards(hand, '5'))).toEqual(['♠A', '♠K', '♠Q', '♠J']);
   });
 
   it('全是逢人配时返回其中最小的牌（不会返回空）', () => {

@@ -17,7 +17,7 @@ import {
   SUITS,
 } from '../types';
 import type { Card, Level, Suit } from '../types';
-import { effectiveRankValue, isWildCard } from '../CardEvaluator';
+import { MAX_BOMB_SIZE, effectiveRankValue, isWildCard } from '../CardEvaluator';
 import { comboKey, comboPointOf, isBombClass } from './adapter';
 import { DEFAULT_AI_CONFIG } from './config';
 import type { AIConfig } from './config';
@@ -30,7 +30,6 @@ export type Decomposition = readonly Combo[];
 const SMALL_JOKER_INDEX = 13;
 const BIG_JOKER_INDEX = 14;
 const RANK_INDEX_COUNT = 15;
-const MAX_BOMB_SIZE = 8;
 const MIN_BOMB_SIZE = 4;
 const STRAIGHT_WINDOW = 5;
 const CONSECUTIVE_PAIRS_WINDOW = 3;
@@ -391,7 +390,7 @@ class DecomposeSearch {
       }
     }
 
-    // 2) 炸弹（4..8 张；自然牌尽量用满，差额用逢人配）
+    // 2) 炸弹（4..10 张；自然牌尽量用满，差额用逢人配）
     for (let size = MAX_BOMB_SIZE; size >= MIN_BOMB_SIZE; size -= 1) {
       if (n + wilds < size) continue;
       const naturalCount = Math.min(size, n);
@@ -470,6 +469,14 @@ class DecomposeSearch {
         if (picked.length >= copiesPerRank) break;
         if (suit !== null && card.suit !== suit) continue;
         picked.push(card);
+      }
+      if (
+        copiesPerRank === 2 &&
+        picked.length === 0 &&
+        NORMAL_RANKS[rankIdx] !== this.level
+      ) {
+        // 逢人配不能凭空组成非级牌点数的对子（连对窗口不合法）
+        return null;
       }
       wildNeeded += copiesPerRank - picked.length;
       naturalCount += picked.length;

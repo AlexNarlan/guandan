@@ -23,7 +23,7 @@ import {
   SUITS,
 } from '../types';
 import type { BombTierValue, Card, Level, NormalRank, Rank, Suit } from '../types';
-import { effectiveRankValue, isWildCard } from '../CardEvaluator';
+import { MAX_BOMB_SIZE, effectiveRankValue, isWildCard } from '../CardEvaluator';
 import { createDeck, shuffle } from '../Deck';
 import type { Rng } from '../Deck';
 import { bombTierOf, comboBombTier, comboPointOf, isBombClass } from './adapter';
@@ -263,7 +263,7 @@ function countLargerBombs(
   myPoint: number,
 ): number {
   let count = 0;
-  for (let size = BOMB_MIN_COPIES; size <= 8; size += 1) {
+  for (let size = BOMB_MIN_COPIES; size <= MAX_BOMB_SIZE; size += 1) {
     const tier = bombTierOf('bomb', size);
     for (const rank of NORMAL_RANKS) {
       const point = effectiveRankValue(rank, level);

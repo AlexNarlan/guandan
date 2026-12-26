@@ -161,7 +161,7 @@ describe('基础牌型识别', () => {
     });
   });
 
-  it('识别普通炸弹（4 - 8 张同点数）并给出正确的炸弹等级', () => {
+  it('识别普通炸弹（4 - 10 张同点数）并给出正确的炸弹等级', () => {
     const level: Level = '5';
     expectBest(['S7', 'C7', 'D7', 'H7'], level, {
       kind: 'bomb',
@@ -188,6 +188,17 @@ describe('基础牌型识别', () => {
       kind: 'bomb',
       value: 7,
       bombTier: BOMB_TIER.EIGHT,
+    });
+    // 8 张自然 7 + 1 张红桃 5（逢人配）= 9 张炸；+ 两张逢人配 = 10 张炸
+    expectBest(['S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7', 'H7', 'H5'], level, {
+      kind: 'bomb',
+      value: 7,
+      bombTier: BOMB_TIER.NINE,
+    });
+    expectBest(['S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7', 'H7', 'H5', 'H5'], level, {
+      kind: 'bomb',
+      value: 7,
+      bombTier: BOMB_TIER.TEN,
     });
     // 打 5 时 5 张 5 是级牌炸弹，点数高于 A
     expectBest(['S5', 'S5', 'C5', 'C5', 'D5'], level, {
@@ -368,24 +379,23 @@ describe('逢人配进阶场景', () => {
     expect(hand.wildAssignments[0]).toMatchObject({ asRank: '6', asSuit: null });
   });
 
-  it('两张逢人配补齐连对，并枚举所有合法解释', () => {
+  it('两张逢人配补齐连对：不能凭空组成非级牌点数的对子（与 rlcard 对齐）', () => {
     const all = evaluateAll(cards('S6', 'C6', 'S7', 'C7', 'H5', 'H5'), level);
     const pairRuns = all.filter((h) => h.kind === 'consecutivePairs');
-    expect(pairRuns.map((h) => h.value)).toEqual([8, 7]);
-    expect(pairRuns[0].mainRank).toBe('8');
-    expect(pairRuns[0].wildAssignments.map((w) => w.asRank)).toEqual(['8', '8']);
-    expect(pairRuns[1].mainRank).toBe('7');
-    expect(pairRuns[1].wildAssignments.map((w) => w.asRank)).toEqual(['5', '5']);
+    // 667788 需要两张逢人配当 88（非级牌对子）不合法；只剩 556677（两张逢人配当级牌对子 55）
+    expect(pairRuns.map((h) => h.value)).toEqual([7]);
+    expect(pairRuns[0].mainRank).toBe('7');
+    expect(pairRuns[0].wildAssignments.map((w) => w.asRank)).toEqual(['5', '5']);
 
-    // 同一组牌还能解释为钢板 666777
+    // 同一组牌还能解释为钢板 666777（两张逢人配分别补 6、7）
     const plate = evaluateAs(cards('S6', 'C6', 'S7', 'C7', 'H5', 'H5'), level, 'steelPlate');
     expect(plate).not.toBeNull();
     expect(plate!.value).toBe(7);
 
-    // 最强解释是最大的连对 667788
+    // 最强解释：同点数下钢板优先于连对
     const best = evaluate(cards('S6', 'C6', 'S7', 'C7', 'H5', 'H5'), level)!;
-    expect(best.kind).toBe('consecutivePairs');
-    expect(best.value).toBe(8);
+    expect(best.kind).toBe('steelPlate');
+    expect(best.value).toBe(7);
   });
 
   it('打 A 时红桃 A 作为逢人配', () => {
@@ -501,19 +511,18 @@ describe('逢人配多重解释：取牌型等级最高、同牌型下有效点�
     expect(all[0].wildAssignments[0]).toMatchObject({ asRank: '5', asSuit: 'spades' });
   });
 
-  it('两张逢人配补齐连对 / 钢板时，同牌型取最大点数并保留全部解释', () => {
-    // 两张 ♥5 + 6 6 7 7：连对可取 6-7-8（点数 8）或 5-6-7（点数 7），钢板取 666777（点数 7）
+  it('两张逢人配补齐连对 / 钢板时保留合法解释（非级牌对子不可凭空补齐）', () => {
+    // 两张 ♥5 + 6 6 7 7：连对只剩 5-6-7（两张逢人配当级牌对 55）；钢板 666777 合法
     const specs = ['S6', 'C6', 'S7', 'C7', 'H5', 'H5'];
     const all = evaluateAll(cards(...specs), '5');
     expect(all.map((h) => [h.kind, h.value])).toEqual([
-      ['consecutivePairs', 8],
       ['steelPlate', 7],
       ['consecutivePairs', 7],
     ]);
     const best = evaluate(cards(...specs), '5')!;
-    expect(best.kind).toBe('consecutivePairs');
-    expect(best.value).toBe(8);
-    expect(best.wildAssignments.map((w) => w.asRank)).toEqual(['8', '8']);
+    expect(best.kind).toBe('steelPlate');
+    expect(best.value).toBe(7);
+    expect(best.wildAssignments.map((w) => w.asRank)).toEqual(['6', '7']);
   });
 });
 
@@ -528,11 +537,13 @@ describe('炸弹大小判定', () => {
       evaluate(cards('S7', 'S7', 'C7', 'C7', 'D7', 'D7'), level)!, // 6 张炸
       evaluate(cards('S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7'), level)!, // 7 张炸
       evaluate(cards('S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7', 'H7'), level)!, // 8 张炸
+      evaluate(cards('S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7', 'H7', 'H5'), level)!, // 9 张炸
+      evaluate(cards('S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7', 'H7', 'H5', 'H5'), level)!, // 10 张炸
       evaluate(cards('LJ', 'LJ', 'BJ', 'BJ'), level)!, // 天王炸
     ];
   }
 
-  it('炸弹等级严格递增：4 张炸 < 5 张炸 < 同花顺 < 6 张炸 < 7 张炸 < 8 张炸 < 天王炸', () => {
+  it('炸弹等级严格递增：4 张炸 < 5 张炸 < 同花顺 < 6 张炸 < 7 张炸 < 8 张炸 < 9 张炸 < 10 张炸 < 天王炸', () => {
     const chain = buildBombChain();
     expect(chain.map((h) => h.bombTier)).toEqual([
       BOMB_TIER.FOUR,
@@ -541,6 +552,8 @@ describe('炸弹大小判定', () => {
       BOMB_TIER.SIX,
       BOMB_TIER.SEVEN,
       BOMB_TIER.EIGHT,
+      BOMB_TIER.NINE,
+      BOMB_TIER.TEN,
       BOMB_TIER.JOKER,
     ]);
 
@@ -844,9 +857,9 @@ describe('非法牌型拦截', () => {
     expectInvalid(['LJ', 'LJ', 'LJ', 'LJ'], '5');
   });
 
-  it('超过 8 张的炸弹非法', () => {
-    // 8 张 7 + 1 张红桃 5（逢人配）= 9 张，超过普通炸弹 8 张上限
-    expectInvalid(['S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7', 'H7', 'H5'], '5');
+  it('超过 10 张的炸弹非法', () => {
+    // 两副牌同点数自然牌最多 8 张 + 两张逢人配 = 10 张；再叠一张不同点数不构成炸弹
+    expectInvalid(['S7', 'S7', 'C7', 'C7', 'D7', 'D7', 'H7', 'H7', 'H5', 'H5', 'S8'], '5');
   });
 
   it('重复使用同一张牌、空出牌返回 null', () => {
