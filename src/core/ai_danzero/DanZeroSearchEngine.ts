@@ -132,7 +132,7 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         endgame: false,
         endgameTotalCards: 20,
         endgameMinSeatCards: 5,
-        endgameFatalThreshold: 5,
+        endgameFatalThreshold: 6,
         nodeBudget: 2400,
         budgetMs: 12,
         baseSeed: 20261223,
@@ -148,17 +148,18 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         endgame: false,
         endgameTotalCards: 20,
         endgameMinSeatCards: 5,
-        endgameFatalThreshold: 5,
+        endgameFatalThreshold: 6,
         nodeBudget: 4800,
         budgetMs: 28,
         baseSeed: 20261223,
         terminalUpgradeWeight: 100,
         tacticalQCloseMargin: 0.02,
         rowBudget: 64,
-        // Phase 7 rollout 改判层（层 2）：残局（总余牌 ≤ 30）用真实升级分重排 Top 根候选
-        // 扫描（2000 局 C7 vs B，WASM）：窗口 20/预算 700 +0.098 [0.078,0.117]；
-        // 窗口 20/Top4/1000 +0.099 [0.079,0.118]（≈无收益）；窗口 30/预算 1200 **+0.175 [0.144,0.206]**（胜率 51.3%）
-        rolloutTotalCards: 30,
+        // Phase 7 rollout 改判层（层 2）：用真实升级分重排 Top 根候选。
+        // 历史扫描（2000 局 C7 vs B，WASM）：窗口 20/预算 700 +0.098 [0.078,0.117]；
+        // 窗口 20/Top4/1000 +0.099 [0.079,0.118]（≈无收益）；窗口 30/预算 1200 +0.175 [0.144,0.206]（胜率 51.3%）；
+        // 2026-12-26 实验：balanced 窗口 40（四家总余牌 ≤40 即进入搜索/rollout；与 deep 档一致），其他参数不变。
+        rolloutTotalCards: 40,
         rolloutWorlds: 16,
         rolloutCandidates: 3,
         rolloutMinWorlds: 16,
@@ -174,7 +175,7 @@ export function searchParametersForTier(tier: DanZeroDepthTier): DanZeroSearchPa
         endgame: true,
         endgameTotalCards: 20,
         endgameMinSeatCards: 5,
-        endgameFatalThreshold: 5,
+        endgameFatalThreshold: 6,
         nodeBudget: 7200,
         budgetMs: 46,
         baseSeed: 20261223,

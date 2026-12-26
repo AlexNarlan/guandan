@@ -148,7 +148,7 @@ describe('决策合法性', () => {
     expect(isValidPick(result.action, legalInfo.combos, false)).toBe(true);
   });
 
-  it('残局（有人 ≤5 张）战术触发 → 走深搜并给出合法动作', () => {
+  it('残局（有人 ≤6 张）战术触发 → 走深搜并给出合法动作', () => {
     const obs = observationOf(['S5', 'C5', 'H10', 'D8'], '2'); // 自己仅 4 张，触发生死局
     const belief = new Belief(DEFAULT_AI_CONFIG).update(obs);
     const legalInfo = legalCombos(obs.hand, obs.level, null);
@@ -182,10 +182,12 @@ describe('档位 / 残局 / 触发判定', () => {
     expect(isEndgameByCounts([6, 5, 5, 4], 20, 5)).toBe(true);
   });
 
-  it('shouldTriggerDeepSearch：任一家 ≤ 5 张生死局必触发', () => {
+  it('shouldTriggerDeepSearch：任一家 ≤ 6 张生死局必触发（7 张不因 fatal 触发）', () => {
     const params = searchParametersForTier('balanced');
-    const obs = observationOf(['S5', 'C5', 'H10', 'D8'], '2'); // 手牌 4 张
-    expect(shouldTriggerDeepSearch(obs, params)).toBe(true);
+    const obs6 = observationOf(['S5', 'C5', 'H10', 'D8', 'S3', 'H4'], '2'); // 手牌 6 张
+    expect(shouldTriggerDeepSearch(obs6, params)).toBe(true);
+    const obs7 = observationOf(['S5', 'C5', 'H10', 'D8', 'S3', 'H4', 'D6'], '2'); // 手牌 7 张
+    expect(shouldTriggerDeepSearch(obs7, params)).toBe(false);
   });
 
   it('seedForObservation：同观测 + 同种子 → 同指纹（决策可复现）', () => {

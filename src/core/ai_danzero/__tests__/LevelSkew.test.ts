@@ -476,7 +476,7 @@ describe('级别不对称 — 按局面分配算力（adaptiveCompute，opt-in�
     // 2:2：因子 1 → 原样
     const round22 = midRoundAt('2', { northSouth: '2', eastWest: '2' }, 902);
     expect(agent.effectiveParamsFor(observeRound(round22, round22.currentTurn))).toBe(windowParams);
-    // 非 rollout 窗口（balanced 默认窗口 30，K:K 中局总余牌 >30）→ 原样
+    // 非 rollout 窗口（balanced 默认窗口 40，K:K 中局总余牌 >40）→ 原样
     const defaultWindow: DanZeroSearchParameters = {
       ...searchParametersForTier('balanced'),
       rowBudget: 64,
